@@ -1,4 +1,4 @@
-module bl505-monitor
+module workstation-monitor
 
 go 1.26.4
 

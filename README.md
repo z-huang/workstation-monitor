@@ -1,4 +1,4 @@
-# bl505-monitor
+# workstation-monitor
 
 A Prometheus exporter that reports system metrics (CPU, memory, disk,
 load average, network, host info) for the machine it runs on.
@@ -8,7 +8,7 @@ load average, network, host info) for the machine it runs on.
 ```sh
 make run
 # or
-go run ./cmd/bl505-monitor --web.listen-address=:9505
+go run ./cmd/workstation-monitor --web.listen-address=:9505
 ```
 
 Metrics are then available at `http://localhost:9505/metrics`.
@@ -61,13 +61,13 @@ exposed.
 
 ```sh
 make docker-build
-docker run -d --name bl505-monitor \
+docker run -d --name workstation-monitor \
   --pid=host \
   --gpus all \
   -v /proc:/host/proc:ro \
   -v /sys:/host/sys:ro \
   -p 9505:9505 \
-  bl505-monitor:latest
+  workstation-monitor:latest
 ```
 
 > Note: metrics are read via gopsutil, which reads from `/proc` and
@@ -84,7 +84,7 @@ docker run -d --name bl505-monitor \
 
 ```yaml
 scrape_configs:
-  - job_name: bl505-monitor
+  - job_name: workstation-monitor
     static_configs:
       - targets: ["localhost:9505"]
 ```

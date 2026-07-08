@@ -1,4 +1,4 @@
-// Command bl505-monitor is a Prometheus exporter that reports system
+// Command workstation-monitor is a Prometheus exporter that reports system
 // metrics (CPU, memory, disk, load, network, host) for the local machine.
 package main
 
@@ -17,7 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"bl505-monitor/internal/collector"
+	"workstation-monitor/internal/collector"
 )
 
 func main() {
@@ -41,9 +41,9 @@ func main() {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(`<html>
-<head><title>bl505-monitor</title></head>
+<head><title>workstation-monitor</title></head>
 <body>
-<h1>bl505-monitor</h1>
+<h1>workstation-monitor</h1>
 <p><a href="` + *metricsPath + `">Metrics</a></p>
 </body>
 </html>`))
@@ -55,7 +55,7 @@ func main() {
 	}
 
 	go func() {
-		logger.Info("starting bl505-monitor", "listen_address", *listenAddress, "metrics_path", *metricsPath)
+		logger.Info("starting workstation-monitor", "listen_address", *listenAddress, "metrics_path", *metricsPath)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("server failed", "err", err)
 			os.Exit(1)

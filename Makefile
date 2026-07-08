@@ -1,10 +1,10 @@
-BINARY  := bl505-monitor
-IMAGE   := bl505-monitor:latest
+BINARY  := workstation-monitor
+IMAGE   := workstation-monitor:latest
 
 .PHONY: build run test vet fmt docker-build clean
 
 build:
-	go build -o bin/$(BINARY) ./cmd/bl505-monitor
+	go build -o bin/$(BINARY) ./cmd/workstation-monitor
 
 run: build
 	./bin/$(BINARY)
