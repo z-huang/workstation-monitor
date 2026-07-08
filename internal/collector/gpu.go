@@ -2,7 +2,10 @@ package collector
 
 import (
 	"fmt"
+	"math"
+	"os"
 	"strconv"
+	"strings"
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
 	"github.com/prometheus/client_golang/prometheus"
@@ -68,6 +71,11 @@ var (
 		prometheus.BuildFQName(namespace, "gpu", "clock_memory_mhz"),
 		"GPU memory clock speed, in MHz.",
 		[]string{"index", "uuid"}, nil,
+	)
+	gpuProcessMemoryUsedDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "gpu", "process_memory_used_bytes"),
+		"GPU memory used by a single process, in bytes.",
+		[]string{"index", "uuid", "pid", "process", "user", "type"}, nil,
 	)
 )
 
@@ -145,4 +153,54 @@ func collectGPUDevice(ch chan<- prometheus.Metric, device nvml.Device, index int
 	if clock, ret := device.GetClockInfo(nvml.CLOCK_MEM); ret == nvml.SUCCESS {
 		ch <- prometheus.MustNewConstMetric(gpuClockMemoryDesc, prometheus.GaugeValue, float64(clock), idx, uuid)
 	}
+
+	if procs, ret := device.GetComputeRunningProcesses(); ret == nvml.SUCCESS {
+		for _, p := range procs {
+			emitGPUProcess(ch, idx, uuid, p, "compute")
+		}
+	}
+	if procs, ret := device.GetGraphicsRunningProcesses(); ret == nvml.SUCCESS {
+		for _, p := range procs {
+			emitGPUProcess(ch, idx, uuid, p, "graphics")
+		}
+	}
+}
+
+// emitGPUProcess reports the GPU memory used by a single process running on
+// a device. type distinguishes compute (CUDA) from graphics contexts, since
+// the same pid can in principle show up in both lists.
+func emitGPUProcess(ch chan<- prometheus.Metric, idx, uuid string, p nvml.ProcessInfo, kind string) {
+	if p.UsedGpuMemory == math.MaxUint64 {
+		// Driver reported VALUE_NOT_AVAILABLE for this process; nothing
+		// meaningful to export.
+		return
+	}
+	pid := strconv.Itoa(int(p.Pid))
+	name, ret := nvml.SystemGetProcessName(int(p.Pid))
+	if ret != nvml.SUCCESS {
+		name = ""
+	}
+	ch <- prometheus.MustNewConstMetric(gpuProcessMemoryUsedDesc, prometheus.GaugeValue,
+		float64(p.UsedGpuMemory), idx, uuid, pid, name, processOwner(p.Pid), kind)
+}
+
+// processOwner resolves the username owning pid by reading its real UID out
+// of /proc/<pid>/status. It returns an empty string if the process has
+// already exited or the uid has no corresponding local user (e.g. a
+// container using a uid not known on the host).
+func processOwner(pid uint32) string {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		return ""
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if uid, ok := strings.CutPrefix(line, "Uid:"); ok {
+			fields := strings.Fields(uid)
+			if len(fields) == 0 {
+				return ""
+			}
+			return userName(fields[0])
+		}
+	}
+	return ""
 }
