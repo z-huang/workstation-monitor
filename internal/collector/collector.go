@@ -53,6 +53,7 @@ func (c *Collector) subCollectors() []subCollector {
 		{"network", collectNetwork},
 		{"host", collectHost},
 		{"xfsquota", collectXFSQuota},
+		{"gpu", collectGPU},
 	}
 }
 

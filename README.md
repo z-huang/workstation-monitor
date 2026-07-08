@@ -43,6 +43,14 @@ Metrics are then available at `http://localhost:9505/metrics`.
 | `network_transmit_errors_total{interface}` | counter | Transmit errors. |
 | `host_uptime_seconds` | gauge | Time since boot. |
 | `host_info{hostname,os,platform,...}` | gauge | Host metadata, always 1. |
+| `gpu_info{index,uuid,name}` | gauge | GPU metadata, always 1. |
+| `gpu_temperature_celsius{index,uuid}` | gauge | GPU temperature. |
+| `gpu_utilization_percent{index,uuid}` | gauge | GPU compute utilization. |
+| `gpu_memory_utilization_percent{index,uuid}` | gauge | GPU memory controller utilization. |
+| `gpu_memory_total_bytes` / `gpu_memory_used_bytes` / `gpu_memory_free_bytes` `{index,uuid}` | gauge | GPU memory stats. |
+| `gpu_power_draw_watts` / `gpu_power_limit_watts` `{index,uuid}` | gauge | GPU power draw and enforced limit. |
+| `gpu_fan_speed_percent{index,uuid}` | gauge | GPU fan speed. |
+| `gpu_clock_sm_mhz` / `gpu_clock_memory_mhz` `{index,uuid}` | gauge | GPU clock speeds. |
 | `scrape_collector_duration_seconds{collector}` | gauge | Time spent per collector. |
 | `scrape_collector_success{collector}` | gauge | 1 if a collector succeeded, else 0. |
 
@@ -55,6 +63,7 @@ exposed.
 make docker-build
 docker run -d --name bl505-monitor \
   --pid=host \
+  --gpus all \
   -v /proc:/host/proc:ro \
   -v /sys:/host/sys:ro \
   -p 9505:9505 \
@@ -65,6 +74,11 @@ docker run -d --name bl505-monitor \
 > `/sys` on Linux. When containerized, run with `--pid=host` (or set
 > `HOST_PROC`/`HOST_SYS` env vars pointing at the mounted paths) so the
 > exporter reports the *host's* metrics rather than the container's.
+
+> Note: GPU metrics are read via NVML (`libnvidia-ml.so`), which the
+> [NVIDIA Container Toolkit](https://github.com/NVIDIA/nvidia-container-toolkit)
+> injects into the container when run with `--gpus all`. Without it, the
+> `gpu` collector finds no driver and silently reports nothing.
 
 ## Prometheus scrape config
 

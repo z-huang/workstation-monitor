@@ -3,6 +3,7 @@ module bl505-monitor
 go 1.26.4
 
 require (
+	github.com/NVIDIA/go-nvml v0.13.3-0
 	github.com/prometheus/client_golang v1.23.2
 	github.com/shirou/gopsutil/v3 v3.24.5
 )
