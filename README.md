@@ -1,0 +1,76 @@
+# bl505-monitor
+
+A Prometheus exporter that reports system metrics (CPU, memory, disk,
+load average, network, host info) for the machine it runs on.
+
+## Run
+
+```sh
+make run
+# or
+go run ./cmd/bl505-monitor --web.listen-address=:9505
+```
+
+Metrics are then available at `http://localhost:9505/metrics`.
+
+### Flags
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--web.listen-address` | `:9505` | Address to listen on for HTTP requests. |
+| `--web.telemetry-path` | `/metrics` | Path under which to expose metrics. |
+
+## Metrics
+
+| Metric | Type | Description |
+| --- | --- | --- |
+| `cpu_usage_percent{cpu}` | gauge | Per-core CPU usage percentage. |
+| `cpu_count` | gauge | Number of logical CPUs. |
+| `memory_total_bytes` | gauge | Total physical memory. |
+| `memory_used_bytes` | gauge | Used physical memory. |
+| `memory_available_bytes` | gauge | Memory available for new allocations. |
+| `memory_used_percent` | gauge | Percentage of memory in use. |
+| `swap_total_bytes` / `swap_used_bytes` | gauge | Swap memory stats. |
+| `disk_total_bytes{mountpoint,fstype}` | gauge | Total disk space. |
+| `disk_used_bytes{mountpoint,fstype}` | gauge | Used disk space. |
+| `disk_used_percent{mountpoint,fstype}` | gauge | Disk usage percentage. |
+| `disk_read_bytes_total{device}` | counter | Cumulative bytes read. |
+| `disk_written_bytes_total{device}` | counter | Cumulative bytes written. |
+| `load_1` / `load_5` / `load_15` | gauge | Load averages. |
+| `network_receive_bytes_total{interface}` | counter | Bytes received. |
+| `network_transmit_bytes_total{interface}` | counter | Bytes transmitted. |
+| `network_receive_errors_total{interface}` | counter | Receive errors. |
+| `network_transmit_errors_total{interface}` | counter | Transmit errors. |
+| `host_uptime_seconds` | gauge | Time since boot. |
+| `host_info{hostname,os,platform,...}` | gauge | Host metadata, always 1. |
+| `scrape_collector_duration_seconds{collector}` | gauge | Time spent per collector. |
+| `scrape_collector_success{collector}` | gauge | 1 if a collector succeeded, else 0. |
+
+Standard Go runtime and process metrics (`go_*`, `process_*`) are also
+exposed.
+
+## Docker
+
+```sh
+make docker-build
+docker run -d --name bl505-monitor \
+  --pid=host \
+  -v /proc:/host/proc:ro \
+  -v /sys:/host/sys:ro \
+  -p 9505:9505 \
+  bl505-monitor:latest
+```
+
+> Note: metrics are read via gopsutil, which reads from `/proc` and
+> `/sys` on Linux. When containerized, run with `--pid=host` (or set
+> `HOST_PROC`/`HOST_SYS` env vars pointing at the mounted paths) so the
+> exporter reports the *host's* metrics rather than the container's.
+
+## Prometheus scrape config
+
+```yaml
+scrape_configs:
+  - job_name: bl505-monitor
+    static_configs:
+      - targets: ["localhost:9505"]
+```
