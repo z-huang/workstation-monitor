@@ -55,6 +55,7 @@ func (c *Collector) subCollectors() []subCollector {
 		{"xfsquota", collectXFSQuota},
 		{"gpu", collectGPU},
 		{"user", collectUser},
+		{"processio", collectProcessIO},
 	}
 }
 
