@@ -75,7 +75,12 @@ var (
 	gpuProcessMemoryUsedDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "gpu", "process_memory_used_bytes"),
 		"GPU memory used by a single process, in bytes.",
-		[]string{"index", "uuid", "pid", "process", "user", "type"}, nil,
+		[]string{"index", "uuid", "pid", "process", "uid", "user", "type"}, nil,
+	)
+	gpuUserMemoryUsedDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "gpu", "user_memory_used_bytes"),
+		"Total GPU memory used across all GPUs and processes owned by a user, in bytes.",
+		[]string{"uid", "user"}, nil,
 	)
 )
 
@@ -98,12 +103,18 @@ func collectGPU(ch chan<- prometheus.Metric) error {
 		return fmt.Errorf("nvml.DeviceGetCount: %s", nvml.ErrorString(ret))
 	}
 
+	userMemory := make(map[string]uint64) // keyed by uid
+	userNames := make(map[string]string)  // uid -> username
 	for i := range count {
 		device, ret := nvml.DeviceGetHandleByIndex(i)
 		if ret != nvml.SUCCESS {
 			return fmt.Errorf("nvml.DeviceGetHandleByIndex(%d): %s", i, nvml.ErrorString(ret))
 		}
-		collectGPUDevice(ch, device, i)
+		collectGPUDevice(ch, device, i, userMemory, userNames)
+	}
+
+	for uid, used := range userMemory {
+		ch <- prometheus.MustNewConstMetric(gpuUserMemoryUsedDesc, prometheus.GaugeValue, float64(used), uid, userNames[uid])
 	}
 
 	return nil
@@ -112,8 +123,10 @@ func collectGPU(ch chan<- prometheus.Metric) error {
 // collectGPUDevice emits the metrics for a single GPU. Individual
 // properties that NVML reports as unsupported on this device or driver
 // (e.g. fan speed on fanless server GPUs) are skipped rather than failing
-// the whole collector.
-func collectGPUDevice(ch chan<- prometheus.Metric, device nvml.Device, index int) {
+// the whole collector. Per-process GPU memory is also added into
+// userMemory, keyed by owner uid, so the caller can emit a cross-device
+// total per user once all devices have been visited.
+func collectGPUDevice(ch chan<- prometheus.Metric, device nvml.Device, index int, userMemory map[string]uint64, userNames map[string]string) {
 	idx := strconv.Itoa(index)
 
 	uuid, ret := device.GetUUID()
@@ -156,20 +169,21 @@ func collectGPUDevice(ch chan<- prometheus.Metric, device nvml.Device, index int
 
 	if procs, ret := device.GetComputeRunningProcesses(); ret == nvml.SUCCESS {
 		for _, p := range procs {
-			emitGPUProcess(ch, idx, uuid, p, "compute")
+			emitGPUProcess(ch, idx, uuid, p, "compute", userMemory, userNames)
 		}
 	}
 	if procs, ret := device.GetGraphicsRunningProcesses(); ret == nvml.SUCCESS {
 		for _, p := range procs {
-			emitGPUProcess(ch, idx, uuid, p, "graphics")
+			emitGPUProcess(ch, idx, uuid, p, "graphics", userMemory, userNames)
 		}
 	}
 }
 
 // emitGPUProcess reports the GPU memory used by a single process running on
 // a device. type distinguishes compute (CUDA) from graphics contexts, since
-// the same pid can in principle show up in both lists.
-func emitGPUProcess(ch chan<- prometheus.Metric, idx, uuid string, p nvml.ProcessInfo, kind string) {
+// the same pid can in principle show up in both lists. Its memory is also
+// added into userMemory under the process owner's uid.
+func emitGPUProcess(ch chan<- prometheus.Metric, idx, uuid string, p nvml.ProcessInfo, kind string, userMemory map[string]uint64, userNames map[string]string) {
 	if p.UsedGpuMemory == math.MaxUint64 {
 		// Driver reported VALUE_NOT_AVAILABLE for this process; nothing
 		// meaningful to export.
@@ -180,27 +194,32 @@ func emitGPUProcess(ch chan<- prometheus.Metric, idx, uuid string, p nvml.Proces
 	if ret != nvml.SUCCESS {
 		name = ""
 	}
+	ownerUID, ownerName := processOwner(p.Pid)
 	ch <- prometheus.MustNewConstMetric(gpuProcessMemoryUsedDesc, prometheus.GaugeValue,
-		float64(p.UsedGpuMemory), idx, uuid, pid, name, processOwner(p.Pid), kind)
+		float64(p.UsedGpuMemory), idx, uuid, pid, name, ownerUID, ownerName, kind)
+	if ownerUID != "" {
+		userMemory[ownerUID] += p.UsedGpuMemory
+		userNames[ownerUID] = ownerName
+	}
 }
 
-// processOwner resolves the username owning pid by reading its real UID out
-// of /proc/<pid>/status. It returns an empty string if the process has
-// already exited or the uid has no corresponding local user (e.g. a
+// processOwner resolves the uid and username owning pid by reading its real
+// UID out of /proc/<pid>/status. Both are empty if the process has already
+// exited; name is empty if the uid has no corresponding local user (e.g. a
 // container using a uid not known on the host).
-func processOwner(pid uint32) string {
+func processOwner(pid uint32) (uid, name string) {
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	for line := range strings.SplitSeq(string(data), "\n") {
-		if uid, ok := strings.CutPrefix(line, "Uid:"); ok {
-			fields := strings.Fields(uid)
+		if uidField, ok := strings.CutPrefix(line, "Uid:"); ok {
+			fields := strings.Fields(uidField)
 			if len(fields) == 0 {
-				return ""
+				return "", ""
 			}
-			return userName(fields[0])
+			return fields[0], userName(fields[0])
 		}
 	}
-	return ""
+	return "", ""
 }
