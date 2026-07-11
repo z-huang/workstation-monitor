@@ -1,0 +1,21 @@
+[Unit]
+Description=Workstation Monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/workstation-monitor --web.listen-address=:9505
+Restart=on-failure
+RestartSec=5s
+
+User=root
+Group=root
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

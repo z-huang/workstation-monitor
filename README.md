@@ -57,6 +57,29 @@ Metrics are then available at `http://localhost:9505/metrics`.
 Standard Go runtime and process metrics (`go_*`, `process_*`) are also
 exposed.
 
+## Install as a systemd service
+
+```sh
+sudo make install-service
+```
+
+This builds the binary, installs it to `/usr/local/bin/workstation-monitor`,
+installs the unit at `/etc/systemd/system/workstation-monitor.service`, then
+enables and starts it. The service runs as `root` because the GPU, per-user,
+and per-process collectors need to read other users' `/proc` entries and the
+NVIDIA driver state.
+
+```sh
+sudo systemctl status workstation-monitor
+journalctl -u workstation-monitor -f
+```
+
+To remove it:
+
+```sh
+sudo make uninstall-service uninstall
+```
+
 ## Docker
 
 ```sh
