@@ -51,6 +51,12 @@ Metrics are then available at `http://localhost:9505/metrics`.
 | `gpu_power_draw_watts` / `gpu_power_limit_watts` `{index,uuid}` | gauge | GPU power draw and enforced limit. |
 | `gpu_fan_speed_percent{index,uuid}` | gauge | GPU fan speed. |
 | `gpu_clock_sm_mhz` / `gpu_clock_memory_mhz` `{index,uuid}` | gauge | GPU clock speeds. |
+| `user_cpu_percent{uid,user}` | gauge | Total CPU usage summed across a user's processes. |
+| `user_memory_used_bytes{uid,user}` | gauge | Total resident memory summed across a user's processes. |
+| `process_cpu_percent{pid,process,uid,user}` | gauge | CPU usage percentage of a single process. |
+| `process_memory_used_bytes{pid,process,uid,user}` | gauge | Resident memory used by a single process. |
+| `process_io_read_bytes_total` / `process_io_write_bytes_total` `{pid,process,uid,user}` | counter | Cumulative storage I/O bytes per process. |
+| `process_io_read_ops_total` / `process_io_write_ops_total` `{pid,process,uid,user}` | counter | Cumulative read/write syscalls per process. |
 | `scrape_collector_duration_seconds{collector}` | gauge | Time spent per collector. |
 | `scrape_collector_success{collector}` | gauge | 1 if a collector succeeded, else 0. |
 

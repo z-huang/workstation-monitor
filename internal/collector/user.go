@@ -33,17 +33,19 @@ var processCache = struct {
 	byPID map[int32]*process.Process
 }{byPID: make(map[int32]*process.Process)}
 
-// collectUser reports, per local user, the aggregate CPU and resident
-// memory used by all of their currently running processes. Processes whose
-// owner can't be resolved (already exited, or owned by a uid with no local
-// user, e.g. inside a container) are skipped.
-func collectUser(ch chan<- prometheus.Metric) error {
+// liveProcesses returns a *process.Process for every currently running
+// pid, reusing cached instances from the previous scrape wherever
+// possible (see processCache) and dropping entries for pids that have
+// since exited.
+func liveProcesses() (map[int32]*process.Process, error) {
 	pids, err := process.Pids()
 	if err != nil {
-		return fmt.Errorf("process.Pids: %w", err)
+		return nil, fmt.Errorf("process.Pids: %w", err)
 	}
 
 	processCache.Lock()
+	defer processCache.Unlock()
+
 	live := make(map[int32]*process.Process, len(pids))
 	for _, pid := range pids {
 		if p, ok := processCache.byPID[pid]; ok {
@@ -58,7 +60,19 @@ func collectUser(ch chan<- prometheus.Metric) error {
 		live[pid] = p
 	}
 	processCache.byPID = live
-	processCache.Unlock()
+
+	return live, nil
+}
+
+// collectUser reports, per local user, the aggregate CPU and resident
+// memory used by all of their currently running processes. Processes whose
+// owner can't be resolved (already exited, or owned by a uid with no local
+// user, e.g. inside a container) are skipped.
+func collectUser(ch chan<- prometheus.Metric) error {
+	live, err := liveProcesses()
+	if err != nil {
+		return err
+	}
 
 	cpuPercent := make(map[string]float64) // keyed by uid
 	memUsed := make(map[string]uint64)     // keyed by uid
