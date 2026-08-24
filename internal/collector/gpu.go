@@ -77,6 +77,26 @@ var (
 		"GPU memory used by a single process, in bytes.",
 		[]string{"index", "uuid", "pid", "process", "uid", "user", "type"}, nil,
 	)
+	gpuProcessSMUtilizationDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "gpu", "process_sm_utilization_percent"),
+		"GPU streaming multiprocessor utilization of a single process.",
+		[]string{"index", "uuid", "pid", "process", "uid", "user"}, nil,
+	)
+	gpuProcessMemoryUtilizationDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "gpu", "process_memory_utilization_percent"),
+		"GPU memory controller utilization of a single process.",
+		[]string{"index", "uuid", "pid", "process", "uid", "user"}, nil,
+	)
+	gpuProcessEncoderUtilizationDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "gpu", "process_encoder_utilization_percent"),
+		"GPU encoder utilization of a single process.",
+		[]string{"index", "uuid", "pid", "process", "uid", "user"}, nil,
+	)
+	gpuProcessDecoderUtilizationDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "gpu", "process_decoder_utilization_percent"),
+		"GPU decoder utilization of a single process.",
+		[]string{"index", "uuid", "pid", "process", "uid", "user"}, nil,
+	)
 	gpuUserMemoryUsedDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "gpu", "user_memory_used_bytes"),
 		"Total GPU memory used across all GPUs and processes owned by a user, in bytes.",
@@ -177,6 +197,9 @@ func collectGPUDevice(ch chan<- prometheus.Metric, device nvml.Device, index int
 			emitGPUProcess(ch, idx, uuid, p, "graphics", userMemory, userNames)
 		}
 	}
+	if samples, ret := device.GetProcessUtilization(0); ret == nvml.SUCCESS {
+		emitGPUProcessUtilization(ch, idx, uuid, samples)
+	}
 }
 
 // emitGPUProcess reports the GPU memory used by a single process running on
@@ -200,6 +223,34 @@ func emitGPUProcess(ch chan<- prometheus.Metric, idx, uuid string, p nvml.Proces
 	if ownerUID != "" {
 		userMemory[ownerUID] += p.UsedGpuMemory
 		userNames[ownerUID] = ownerName
+	}
+}
+
+// emitGPUProcessUtilization reports the latest NVML utilization sample for
+// each process on a device. NVML retains a short sample history, so keeping
+// only the newest sample per PID prevents duplicate Prometheus time series
+// during a scrape.
+func emitGPUProcessUtilization(ch chan<- prometheus.Metric, idx, uuid string, samples []nvml.ProcessUtilizationSample) {
+	latest := make(map[uint32]nvml.ProcessUtilizationSample, len(samples))
+	for _, sample := range samples {
+		previous, exists := latest[sample.Pid]
+		if !exists || sample.TimeStamp >= previous.TimeStamp {
+			latest[sample.Pid] = sample
+		}
+	}
+
+	for _, sample := range latest {
+		pid := strconv.Itoa(int(sample.Pid))
+		name, ret := nvml.SystemGetProcessName(int(sample.Pid))
+		if ret != nvml.SUCCESS {
+			name = ""
+		}
+		ownerUID, ownerName := processOwner(sample.Pid)
+		labels := []string{idx, uuid, pid, name, ownerUID, ownerName}
+		ch <- prometheus.MustNewConstMetric(gpuProcessSMUtilizationDesc, prometheus.GaugeValue, float64(sample.SmUtil), labels...)
+		ch <- prometheus.MustNewConstMetric(gpuProcessMemoryUtilizationDesc, prometheus.GaugeValue, float64(sample.MemUtil), labels...)
+		ch <- prometheus.MustNewConstMetric(gpuProcessEncoderUtilizationDesc, prometheus.GaugeValue, float64(sample.EncUtil), labels...)
+		ch <- prometheus.MustNewConstMetric(gpuProcessDecoderUtilizationDesc, prometheus.GaugeValue, float64(sample.DecUtil), labels...)
 	}
 }
 

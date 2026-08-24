@@ -51,6 +51,10 @@ Metrics are then available at `http://localhost:9505/metrics`.
 | `gpu_power_draw_watts` / `gpu_power_limit_watts` `{index,uuid}` | gauge | GPU power draw and enforced limit. |
 | `gpu_fan_speed_percent{index,uuid}` | gauge | GPU fan speed. |
 | `gpu_clock_sm_mhz` / `gpu_clock_memory_mhz` `{index,uuid}` | gauge | GPU clock speeds. |
+| `gpu_process_sm_utilization_percent` / `gpu_process_memory_utilization_percent` `{index,uuid,pid,process,uid,user}` | gauge | Per-process SM and memory-controller utilization. |
+| `gpu_process_encoder_utilization_percent` / `gpu_process_decoder_utilization_percent` `{index,uuid,pid,process,uid,user}` | gauge | Per-process video encoder and decoder utilization. |
+| `gpu_process_memory_used_bytes{index,uuid,pid,process,uid,user,type}` | gauge | GPU memory used by a process. |
+| `gpu_user_memory_used_bytes{uid,user}` | gauge | GPU memory used by a user across all GPUs. |
 | `user_cpu_percent{uid,user}` | gauge | Total CPU usage summed across a user's processes. |
 | `user_memory_used_bytes{uid,user}` | gauge | Total resident memory summed across a user's processes. |
 | `process_cpu_percent{pid,process,uid,user}` | gauge | CPU usage percentage of a single process. |
