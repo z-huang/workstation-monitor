@@ -33,6 +33,51 @@ var (
 		"Cumulative bytes written per disk device.",
 		[]string{"device"}, nil,
 	)
+	diskReadsCompletedDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "disk", "reads_completed_total"),
+		"Cumulative read I/O operations completed per disk device.",
+		[]string{"device"}, nil,
+	)
+	diskReadMergedDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "disk", "read_merged_total"),
+		"Cumulative merged read I/O operations per disk device.",
+		[]string{"device"}, nil,
+	)
+	diskWritesCompletedDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "disk", "writes_completed_total"),
+		"Cumulative write I/O operations completed per disk device.",
+		[]string{"device"}, nil,
+	)
+	diskWriteMergedDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "disk", "write_merged_total"),
+		"Cumulative merged write I/O operations per disk device.",
+		[]string{"device"}, nil,
+	)
+	diskReadTimeSecondsDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "disk", "read_time_seconds_total"),
+		"Cumulative time spent on read I/O per disk device, in seconds.",
+		[]string{"device"}, nil,
+	)
+	diskWriteTimeSecondsDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "disk", "write_time_seconds_total"),
+		"Cumulative time spent on write I/O per disk device, in seconds.",
+		[]string{"device"}, nil,
+	)
+	diskIOTimeSecondsDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "disk", "io_time_seconds_total"),
+		"Cumulative time spent doing I/O per disk device, in seconds.",
+		[]string{"device"}, nil,
+	)
+	diskIOWeightedSecondsDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "disk", "io_weighted_seconds_total"),
+		"Cumulative weighted time spent doing I/O per disk device, in seconds.",
+		[]string{"device"}, nil,
+	)
+	diskIOInProgressDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "disk", "io_in_progress"),
+		"Number of I/O operations currently in progress per disk device.",
+		[]string{"device"}, nil,
+	)
 )
 
 // realDevices is the set of filesystem types considered real, physical
@@ -68,8 +113,18 @@ func collectDisk(ch chan<- prometheus.Metric) error {
 		return fmt.Errorf("disk.IOCounters: %w", err)
 	}
 	for device, io := range ioCounters {
+		ch <- prometheus.MustNewConstMetric(diskReadsCompletedDesc, prometheus.CounterValue, float64(io.ReadCount), device)
+		ch <- prometheus.MustNewConstMetric(diskReadMergedDesc, prometheus.CounterValue, float64(io.MergedReadCount), device)
+		ch <- prometheus.MustNewConstMetric(diskWritesCompletedDesc, prometheus.CounterValue, float64(io.WriteCount), device)
+		ch <- prometheus.MustNewConstMetric(diskWriteMergedDesc, prometheus.CounterValue, float64(io.MergedWriteCount), device)
 		ch <- prometheus.MustNewConstMetric(diskReadBytesDesc, prometheus.CounterValue, float64(io.ReadBytes), device)
 		ch <- prometheus.MustNewConstMetric(diskWriteBytesDesc, prometheus.CounterValue, float64(io.WriteBytes), device)
+		// /proc/diskstats reports time fields in milliseconds.
+		ch <- prometheus.MustNewConstMetric(diskReadTimeSecondsDesc, prometheus.CounterValue, float64(io.ReadTime)/1000, device)
+		ch <- prometheus.MustNewConstMetric(diskWriteTimeSecondsDesc, prometheus.CounterValue, float64(io.WriteTime)/1000, device)
+		ch <- prometheus.MustNewConstMetric(diskIOTimeSecondsDesc, prometheus.CounterValue, float64(io.IoTime)/1000, device)
+		ch <- prometheus.MustNewConstMetric(diskIOWeightedSecondsDesc, prometheus.CounterValue, float64(io.WeightedIO)/1000, device)
+		ch <- prometheus.MustNewConstMetric(diskIOInProgressDesc, prometheus.GaugeValue, float64(io.IopsInProgress), device)
 	}
 
 	return nil
