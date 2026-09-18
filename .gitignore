@@ -1,3 +1,15 @@
 /bin/
 *.exe
 .DS_Store
+
+# Local Go build and module caches
+/.gocache/
+/.gomodcache/
+
+# Go build/test artifacts
+*.test
+*.out
+coverage.*
+*.prof
+go.work
+go.work.sum
