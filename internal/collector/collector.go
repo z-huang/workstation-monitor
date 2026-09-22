@@ -57,6 +57,8 @@ func (c *Collector) subCollectors() []subCollector {
 		{"user", collectUser},
 		{"process", collectProcess},
 		{"processio", collectProcessIO},
+		{"nfs", collectNFS},
+		{"mountstats", collectMountstats},
 	}
 }
 
