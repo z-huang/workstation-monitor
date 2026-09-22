@@ -48,8 +48,12 @@ Metrics are then available at `http://localhost:9505/metrics`.
 | `load_1` / `load_5` / `load_15` | gauge | Load averages. |
 | `network_receive_bytes_total{interface}` | counter | Bytes received. |
 | `network_transmit_bytes_total{interface}` | counter | Bytes transmitted. |
+| `network_receive_packets_total{interface}` | counter | Packets received. |
+| `network_transmit_packets_total{interface}` | counter | Packets transmitted. |
 | `network_receive_errors_total{interface}` | counter | Receive errors. |
 | `network_transmit_errors_total{interface}` | counter | Transmit errors. |
+| `network_receive_drop_total{interface}` | counter | Inbound packets dropped. |
+| `network_transmit_drop_total{interface}` | counter | Outbound packets dropped. |
 | `host_uptime_seconds` | gauge | Time since boot. |
 | `host_info{hostname,os,platform,...}` | gauge | Host metadata, always 1. |
 | `temperature_celsius{chip,sensor}` | gauge | Current hardware sensor temperature (°C). Duplicate chip names (e.g. dual-socket coretemp) get a `.N` suffix. |
