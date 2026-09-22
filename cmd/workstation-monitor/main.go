@@ -17,17 +17,25 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"workstation-monitor/internal/allowlist"
 	"workstation-monitor/internal/collector"
 )
 
 func main() {
 	var (
-		listenAddress = flag.String("web.listen-address", ":9505", "Address to listen on for HTTP requests.")
-		metricsPath   = flag.String("web.telemetry-path", "/metrics", "Path under which to expose metrics.")
+		listenAddress    = flag.String("web.listen-address", ":9505", "Address to listen on for HTTP requests.")
+		metricsPath      = flag.String("web.telemetry-path", "/metrics", "Path under which to expose metrics.")
+		allowedSourceIPs = flag.String("web.allowed-source-ips", "", "Comma-separated list of allowed client IPs or CIDRs (e.g. 127.0.0.1,10.0.0.0/8). Empty allows all.")
 	)
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+
+	allowed, err := allowlist.Parse(*allowedSourceIPs)
+	if err != nil {
+		logger.Error("invalid --web.allowed-source-ips", "err", err)
+		os.Exit(1)
+	}
 
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(
@@ -51,11 +59,15 @@ func main() {
 
 	server := &http.Server{
 		Addr:    *listenAddress,
-		Handler: mux,
+		Handler: allowed.Middleware(mux),
 	}
 
 	go func() {
-		logger.Info("starting workstation-monitor", "listen_address", *listenAddress, "metrics_path", *metricsPath)
+		logger.Info("starting workstation-monitor",
+			"listen_address", *listenAddress,
+			"metrics_path", *metricsPath,
+			"allowed_source_ips", *allowedSourceIPs,
+		)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("server failed", "err", err)
 			os.Exit(1)

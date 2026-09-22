@@ -19,6 +19,7 @@ Metrics are then available at `http://localhost:9505/metrics`.
 | --- | --- | --- |
 | `--web.listen-address` | `:9505` | Address to listen on for HTTP requests. |
 | `--web.telemetry-path` | `/metrics` | Path under which to expose metrics. |
+| `--web.allowed-source-ips` | *(empty)* | Comma-separated allowed client IPs or CIDRs (e.g. `127.0.0.1,10.0.0.0/8`). Empty allows all. |
 
 ## Metrics
 
