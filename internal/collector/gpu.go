@@ -6,10 +6,17 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/shirou/gopsutil/v3/process"
 )
+
+// maxGPUProcessCommandLen caps the command label on gpu_process_info so a
+// long argv cannot blow up Prometheus label cardinality / series size.
+const maxGPUProcessCommandLen = 512
 
 var (
 	gpuInfoDesc = prometheus.NewDesc(
@@ -75,6 +82,31 @@ var (
 	gpuProcessMemoryUsedDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "gpu", "process_memory_used_bytes"),
 		"GPU memory used by a single process, in bytes.",
+		[]string{"index", "uuid", "pid", "process", "uid", "user", "type"}, nil,
+	)
+	gpuProcessInfoDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "gpu", "process_info"),
+		"GPU process host metadata, value is always 1.",
+		[]string{"index", "uuid", "pid", "process", "uid", "user", "type", "status", "command"}, nil,
+	)
+	gpuProcessCPUPercentDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "gpu", "process_cpu_percent"),
+		"Host CPU usage percentage of a GPU process.",
+		[]string{"index", "uuid", "pid", "process", "uid", "user", "type"}, nil,
+	)
+	gpuProcessRSSMemoryDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "gpu", "process_rss_memory_bytes"),
+		"Host resident memory used by a GPU process, in bytes.",
+		[]string{"index", "uuid", "pid", "process", "uid", "user", "type"}, nil,
+	)
+	gpuProcessHostMemoryPercentDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "gpu", "process_host_memory_percent"),
+		"Host memory usage of a GPU process as a percentage of system RAM.",
+		[]string{"index", "uuid", "pid", "process", "uid", "user", "type"}, nil,
+	)
+	gpuProcessRunningSecondsDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "gpu", "process_running_seconds"),
+		"Wall time since a GPU process started, in seconds.",
 		[]string{"index", "uuid", "pid", "process", "uid", "user", "type"}, nil,
 	)
 	gpuProcessSMUtilizationDesc = prometheus.NewDesc(
@@ -203,27 +235,119 @@ func collectGPUDevice(ch chan<- prometheus.Metric, device nvml.Device, index int
 }
 
 // emitGPUProcess reports the GPU memory used by a single process running on
-// a device. type distinguishes compute (CUDA) from graphics contexts, since
-// the same pid can in principle show up in both lists. Its memory is also
-// added into userMemory under the process owner's uid.
+// a device, plus host-side process stats (status, command, CPU, RSS,
+// running time) matching workstation-monitor's gpu_process fields. type
+// distinguishes compute (CUDA) from graphics contexts, since the same pid
+// can in principle show up in both lists. Its memory is also added into
+// userMemory under the process owner's uid.
 func emitGPUProcess(ch chan<- prometheus.Metric, idx, uuid string, p nvml.ProcessInfo, kind string, userMemory map[string]uint64, userNames map[string]string) {
-	if p.UsedGpuMemory == math.MaxUint64 {
-		// Driver reported VALUE_NOT_AVAILABLE for this process; nothing
-		// meaningful to export.
-		return
-	}
 	pid := strconv.Itoa(int(p.Pid))
 	name, ret := nvml.SystemGetProcessName(int(p.Pid))
 	if ret != nvml.SUCCESS {
 		name = ""
 	}
 	ownerUID, ownerName := processOwner(p.Pid)
-	ch <- prometheus.MustNewConstMetric(gpuProcessMemoryUsedDesc, prometheus.GaugeValue,
-		float64(p.UsedGpuMemory), idx, uuid, pid, name, ownerUID, ownerName, kind)
-	if ownerUID != "" {
-		userMemory[ownerUID] += p.UsedGpuMemory
-		userNames[ownerUID] = ownerName
+	labels := []string{idx, uuid, pid, name, ownerUID, ownerName, kind}
+
+	if p.UsedGpuMemory != math.MaxUint64 {
+		ch <- prometheus.MustNewConstMetric(gpuProcessMemoryUsedDesc, prometheus.GaugeValue,
+			float64(p.UsedGpuMemory), labels...)
+		if ownerUID != "" {
+			userMemory[ownerUID] += p.UsedGpuMemory
+			userNames[ownerUID] = ownerName
+		}
 	}
+
+	emitGPUProcessHost(ch, labels, p.Pid)
+}
+
+// emitGPUProcessHost reports host-side stats for a GPU process: an info
+// metric carrying status and command labels, plus CPU%, RSS, host memory
+// percent, and running time. Missing /proc data (process already exited)
+// simply skips the host metrics without failing the scrape.
+func emitGPUProcessHost(ch chan<- prometheus.Metric, labels []string, pid uint32) {
+	proc, ok := cachedProcess(int32(pid))
+	if !ok {
+		return
+	}
+
+	status := processStatus(proc)
+	command := processCommand(proc)
+	infoLabels := append(append([]string{}, labels...), status, command)
+	ch <- prometheus.MustNewConstMetric(gpuProcessInfoDesc, prometheus.GaugeValue, 1, infoLabels...)
+
+	if pct, err := proc.CPUPercent(); err == nil {
+		ch <- prometheus.MustNewConstMetric(gpuProcessCPUPercentDesc, prometheus.GaugeValue, pct, labels...)
+	}
+	if mi, err := proc.MemoryInfo(); err == nil && mi != nil {
+		ch <- prometheus.MustNewConstMetric(gpuProcessRSSMemoryDesc, prometheus.GaugeValue, float64(mi.RSS), labels...)
+	}
+	if pct, err := proc.MemoryPercent(); err == nil {
+		ch <- prometheus.MustNewConstMetric(gpuProcessHostMemoryPercentDesc, prometheus.GaugeValue, float64(pct), labels...)
+	}
+	if createMs, err := proc.CreateTime(); err == nil && createMs > 0 {
+		running := time.Since(time.UnixMilli(createMs)).Seconds()
+		if running < 0 {
+			running = 0
+		}
+		ch <- prometheus.MustNewConstMetric(gpuProcessRunningSecondsDesc, prometheus.GaugeValue, running, labels...)
+	}
+}
+
+// processStatus returns a psutil-style status name for labels, falling back
+// to the raw gopsutil code when unknown.
+func processStatus(p *process.Process) string {
+	statuses, err := p.Status()
+	if err != nil || len(statuses) == 0 {
+		return ""
+	}
+	switch statuses[0] {
+	case "R":
+		return "running"
+	case "S":
+		return "sleeping"
+	case "D":
+		return "disk-sleep"
+	case "T":
+		return "stopped"
+	case "t":
+		return "tracing-stop"
+	case "Z":
+		return "zombie"
+	case "X", "x":
+		return "dead"
+	case "I":
+		return "idle"
+	case "K":
+		return "wake-kill"
+	case "W":
+		return "waking"
+	case "P":
+		return "parked"
+	default:
+		return statuses[0]
+	}
+}
+
+// processCommand returns the process cmdline, truncated to
+// maxGPUProcessCommandLen runes so Prometheus labels stay bounded.
+func processCommand(p *process.Process) string {
+	cmd, err := p.Cmdline()
+	if err != nil || cmd == "" {
+		if name, err := p.Name(); err == nil {
+			return truncateRunes(name, maxGPUProcessCommandLen)
+		}
+		return ""
+	}
+	return truncateRunes(cmd, maxGPUProcessCommandLen)
+}
+
+func truncateRunes(s string, max int) string {
+	if max <= 0 || utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:max])
 }
 
 // emitGPUProcessUtilization reports the latest NVML utilization sample for

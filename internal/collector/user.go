@@ -81,6 +81,25 @@ func liveProcesses() (map[int32]*process.Process, error) {
 	return live, nil
 }
 
+// cachedProcess returns a *process.Process for pid, reusing the
+// processCache entry when present so CPUPercent deltas stay consistent
+// across collectors (GPU, user, process) within and between scrapes.
+// The second return is false if the process has already exited.
+func cachedProcess(pid int32) (*process.Process, bool) {
+	processCache.Lock()
+	defer processCache.Unlock()
+
+	if p, ok := processCache.byPID[pid]; ok {
+		return p, true
+	}
+	p, err := process.NewProcess(pid)
+	if err != nil {
+		return nil, false
+	}
+	processCache.byPID[pid] = p
+	return p, true
+}
+
 // collectUser reports, per local user, aggregate CPU, resident memory, swap,
 // process count and thread count across all of their currently running
 // processes. Processes whose owner can't be resolved (already exited, or
