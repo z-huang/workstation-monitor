@@ -74,8 +74,13 @@ Metrics are then available at `http://localhost:9505/metrics`.
 | `gpu_user_memory_used_bytes{uid,user}` | gauge | GPU memory used by a user across all GPUs. |
 | `user_cpu_percent{uid,user}` | gauge | Total CPU usage summed across a user's processes. |
 | `user_memory_used_bytes{uid,user}` | gauge | Total resident memory summed across a user's processes. |
+| `user_swap_used_bytes{uid,user}` | gauge | Total swap memory summed across a user's processes. |
+| `user_process_count{uid,user}` | gauge | Number of processes owned by a user. |
+| `user_threads{uid,user}` | gauge | Total thread count summed across a user's processes. |
 | `process_cpu_percent{pid,process,uid,user}` | gauge | CPU usage percentage of a single process. |
 | `process_memory_used_bytes{pid,process,uid,user}` | gauge | Resident memory used by a single process. |
+| `process_swap_used_bytes{pid,process,uid,user}` | gauge | Swap memory used by a single process. |
+| `process_threads{pid,process,uid,user}` | gauge | Number of threads in a single process. |
 | `process_io_read_bytes_total` / `process_io_write_bytes_total` `{pid,process,uid,user}` | counter | Cumulative storage I/O bytes per process. |
 | `process_io_read_ops_total` / `process_io_write_ops_total` `{pid,process,uid,user}` | counter | Cumulative read/write syscalls per process. |
 | `nfs_rpcs_total` / `nfs_rpc_retransmissions_total` / `nfs_rpc_authentication_refreshes_total` | counter | Host-wide NFS client RPC stats from `/proc/net/rpc/nfs`. |
