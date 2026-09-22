@@ -39,6 +39,7 @@ Metrics are documented by category under [docs/metrics/](docs/metrics/):
 | Process | [process.md](docs/metrics/process.md) |
 | NFS | [nfs.md](docs/metrics/nfs.md) |
 | XFS quota | [xfsquota.md](docs/metrics/xfsquota.md) |
+| ext4 quota | [ext4quota.md](docs/metrics/ext4quota.md) |
 | Scrape | [scrape.md](docs/metrics/scrape.md) |
 
 Standard Go runtime and process metrics (`go_*`, `process_*`) are also

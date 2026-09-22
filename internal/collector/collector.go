@@ -55,6 +55,7 @@ func (c *Collector) subCollectors() []subCollector {
 		{"host", collectHost},
 		{"temperature", collectTemperature},
 		{"xfsquota", collectXFSQuota},
+		{"ext4quota", collectExt4Quota},
 		{"gpu", collectGPU},
 		{"user", collectUser},
 		{"process", collectProcess},
