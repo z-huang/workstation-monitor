@@ -26,6 +26,7 @@ Metrics are then available at `http://localhost:9505/metrics`.
 | --- | --- | --- |
 | `cpu_usage_percent{cpu}` | gauge | Per-core CPU usage percentage. |
 | `cpu_count` | gauge | Number of logical CPUs. |
+| `cpu_physical_cores` | gauge | Number of physical CPU cores. |
 | `memory_total_bytes` | gauge | Total physical memory. |
 | `memory_used_bytes` | gauge | Used physical memory. |
 | `memory_available_bytes` | gauge | Memory available for new allocations. |
@@ -55,7 +56,7 @@ Metrics are then available at `http://localhost:9505/metrics`.
 | `network_receive_drop_total{interface}` | counter | Inbound packets dropped. |
 | `network_transmit_drop_total{interface}` | counter | Outbound packets dropped. |
 | `host_uptime_seconds` | gauge | Time since boot. |
-| `host_info{hostname,os,platform,...}` | gauge | Host metadata, always 1. |
+| `host_info{hostname,os,platform,platform_version,kernel_version,architecture,cpu_model,cuda_version}` | gauge | Host metadata, always 1. `cuda_version` comes from NVML (fallback: nvidia-smi); empty when no NVIDIA driver. |
 | `temperature_celsius{chip,sensor}` | gauge | Current hardware sensor temperature (°C). Duplicate chip names (e.g. dual-socket coretemp) get a `.N` suffix. |
 | `temperature_high_celsius{chip,sensor}` | gauge | High threshold for a sensor (°C; 0 if unknown). |
 | `temperature_critical_celsius{chip,sensor}` | gauge | Critical threshold for a sensor (°C; 0 if unknown). |

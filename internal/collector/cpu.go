@@ -19,6 +19,11 @@ var (
 		"Number of logical CPUs.",
 		nil, nil,
 	)
+	cpuPhysicalCoresDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "cpu", "physical_cores"),
+		"Number of physical CPU cores.",
+		nil, nil,
+	)
 )
 
 func collectCPU(ch chan<- prometheus.Metric) error {
@@ -35,6 +40,12 @@ func collectCPU(ch chan<- prometheus.Metric) error {
 		return fmt.Errorf("cpu.Counts: %w", err)
 	}
 	ch <- prometheus.MustNewConstMetric(cpuCountDesc, prometheus.GaugeValue, float64(count))
+
+	physical, err := cpu.Counts(false)
+	if err != nil {
+		return fmt.Errorf("cpu.Counts(physical): %w", err)
+	}
+	ch <- prometheus.MustNewConstMetric(cpuPhysicalCoresDesc, prometheus.GaugeValue, float64(physical))
 
 	return nil
 }

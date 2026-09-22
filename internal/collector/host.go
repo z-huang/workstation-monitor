@@ -2,8 +2,13 @@ package collector
 
 import (
 	"fmt"
+	"os/exec"
+	"regexp"
+	"strings"
 
+	"github.com/NVIDIA/go-nvml/pkg/nvml"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/shirou/gopsutil/v3/cpu"
 	"github.com/shirou/gopsutil/v3/host"
 )
 
@@ -16,8 +21,14 @@ var (
 	hostInfoDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "host", "info"),
 		"Host information, value is always 1.",
-		[]string{"hostname", "os", "platform", "platform_version", "kernel_version"}, nil,
+		[]string{
+			"hostname", "os", "platform", "platform_version", "kernel_version",
+			"architecture", "cpu_model", "cuda_version",
+		}, nil,
 	)
+
+	// Newer nvidia-smi prints "CUDA UMD Version:"; older builds used "CUDA Version:".
+	cudaVersionRe = regexp.MustCompile(`CUDA(?: UMD)? Version:\s*([\d.]+)`)
 )
 
 func collectHost(ch chan<- prometheus.Metric) error {
@@ -30,7 +41,55 @@ func collectHost(ch chan<- prometheus.Metric) error {
 	ch <- prometheus.MustNewConstMetric(
 		hostInfoDesc, prometheus.GaugeValue, 1,
 		info.Hostname, info.OS, info.Platform, info.PlatformVersion, info.KernelVersion,
+		info.KernelArch, cpuModel(), cudaVersion(),
 	)
 
 	return nil
+}
+
+// cpuModel returns the CPU model name from the first cpu.Info entry, or
+// empty if the info is unavailable.
+func cpuModel() string {
+	infos, err := cpu.Info()
+	if err != nil || len(infos) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(infos[0].ModelName)
+}
+
+// cudaVersion returns the maximum CUDA version supported by the installed
+// NVIDIA driver, or empty if neither NVML nor nvidia-smi can report one.
+// Prefer NVML; fall back to parsing nvidia-smi (which newer drivers label
+// as "CUDA UMD Version" rather than "CUDA Version").
+func cudaVersion() string {
+	if v := cudaVersionFromNVML(); v != "" {
+		return v
+	}
+	return cudaVersionFromSMI()
+}
+
+func cudaVersionFromNVML() string {
+	ret := nvml.Init()
+	if ret != nvml.SUCCESS {
+		return ""
+	}
+	defer nvml.Shutdown()
+
+	version, ret := nvml.SystemGetCudaDriverVersion()
+	if ret != nvml.SUCCESS {
+		return ""
+	}
+	return fmt.Sprintf("%d.%d", version/1000, (version%1000)/10)
+}
+
+func cudaVersionFromSMI() string {
+	out, err := exec.Command("nvidia-smi").Output()
+	if err != nil {
+		return ""
+	}
+	m := cudaVersionRe.FindSubmatch(out)
+	if m == nil {
+		return ""
+	}
+	return string(m[1])
 }
