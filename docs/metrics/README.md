@@ -8,6 +8,7 @@ Metrics are exposed at `/metrics`. Standard Go runtime and process metrics
 | CPU | [cpu.md](cpu.md) |
 | Memory & swap | [memory.md](memory.md) |
 | Disk | [disk.md](disk.md) |
+| SMART | [smart.md](smart.md) |
 | Load | [load.md](load.md) |
 | Network | [network.md](network.md) |
 | Host | [host.md](host.md) |

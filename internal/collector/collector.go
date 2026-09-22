@@ -1,6 +1,6 @@
 // Package collector implements a Prometheus collector that reports
-// system metrics (CPU, memory, disk, load, network, host, temperature)
-// for the machine the exporter runs on.
+// system metrics (CPU, memory, disk, SMART, load, network, host,
+// temperature) for the machine the exporter runs on.
 package collector
 
 import (
@@ -49,6 +49,7 @@ func (c *Collector) subCollectors() []subCollector {
 		{"cpu", collectCPU},
 		{"memory", collectMemory},
 		{"disk", collectDisk},
+		{"smart", collectSMART},
 		{"load", collectLoad},
 		{"network", collectNetwork},
 		{"host", collectHost},
