@@ -52,6 +52,9 @@ Metrics are then available at `http://localhost:9505/metrics`.
 | `network_transmit_errors_total{interface}` | counter | Transmit errors. |
 | `host_uptime_seconds` | gauge | Time since boot. |
 | `host_info{hostname,os,platform,...}` | gauge | Host metadata, always 1. |
+| `temperature_celsius{chip,sensor}` | gauge | Current hardware sensor temperature (°C). Duplicate chip names (e.g. dual-socket coretemp) get a `.N` suffix. |
+| `temperature_high_celsius{chip,sensor}` | gauge | High threshold for a sensor (°C; 0 if unknown). |
+| `temperature_critical_celsius{chip,sensor}` | gauge | Critical threshold for a sensor (°C; 0 if unknown). |
 | `gpu_info{index,uuid,name}` | gauge | GPU metadata, always 1. |
 | `gpu_temperature_celsius{index,uuid}` | gauge | GPU temperature. |
 | `gpu_utilization_percent{index,uuid}` | gauge | GPU compute utilization. |
