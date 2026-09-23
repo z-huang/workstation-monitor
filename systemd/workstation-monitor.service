@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/workstation-monitor --web.listen-address=:9505
+ExecStart=/usr/local/bin/workstation-monitor
 Restart=on-failure
 RestartSec=5s
 
