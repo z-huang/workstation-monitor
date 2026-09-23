@@ -1,6 +1,10 @@
 package collector
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/shirou/gopsutil/v3/process"
+)
 
 func TestParseProcKBField(t *testing.T) {
 	smapsRollup := `55a1b8e00000-7fffcdfff000 ---p 00000000 00:00 0                          [rollup]
@@ -34,5 +38,29 @@ VmSwap:	   512 kB
 	}
 	if got := parseProcKBField("Pss: not-a-number kB\n", "Pss:"); got != 0 {
 		t.Errorf("bad value: got %d, want 0", got)
+	}
+}
+
+func TestInstantCPUPercentMemo(t *testing.T) {
+	resetInstantCPUMemo()
+	instantCPUMemo.Lock()
+	instantCPUMemo.byPID[12345] = 42.5
+	instantCPUMemo.Unlock()
+
+	// Memo hit must not call Percent (pid need not exist).
+	got, err := instantCPUPercent(&process.Process{Pid: 12345})
+	if err != nil {
+		t.Fatalf("instantCPUPercent: %v", err)
+	}
+	if got != 42.5 {
+		t.Fatalf("memo hit: got %v, want 42.5", got)
+	}
+
+	resetInstantCPUMemo()
+	instantCPUMemo.Lock()
+	_, ok := instantCPUMemo.byPID[12345]
+	instantCPUMemo.Unlock()
+	if ok {
+		t.Fatal("resetInstantCPUMemo did not clear memo")
 	}
 }

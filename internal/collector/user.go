@@ -14,7 +14,7 @@ import (
 var (
 	userCPUPercentDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "user", "cpu_percent"),
-		"Total CPU usage percentage summed across all of a user's processes.",
+		"Total instantaneous CPU usage percentage summed across all of a user's processes (since the previous scrape; 100 = one fully busy core).",
 		[]string{"uid", "user"}, nil,
 	)
 	userMemoryUsedBytesDesc = prometheus.NewDesc(
@@ -40,15 +40,47 @@ var (
 )
 
 // processCache holds one *process.Process per live pid across scrapes.
-// Process.CPUPercent computes a delta against the values recorded on its
-// previous call, falling back to an average since process creation the
-// first time it's called; reusing the same instance between scrapes is
-// what turns that into a proper per-scrape instantaneous reading instead
-// of a lifetime average every time.
+// Process.Percent(0) computes CPU% as a delta against the values recorded
+// on its previous call (returning 0 the first time); reusing the same
+// instance between scrapes is what turns that into a per-scrape
+// instantaneous reading instead of a lifetime average.
 var processCache = struct {
 	sync.Mutex
 	byPID map[int32]*process.Process
 }{byPID: make(map[int32]*process.Process)}
+
+// instantCPUMemo stores the Percent(0) reading for each pid within a single
+// scrape so GPU and process/user collectors share one sample. Without it,
+// the second caller would see only the tiny delta since the first call in
+// the same scrape (~0%). Cleared at the start of every Collect.
+var instantCPUMemo = struct {
+	sync.Mutex
+	byPID map[int32]float64
+}{byPID: make(map[int32]float64)}
+
+func resetInstantCPUMemo() {
+	instantCPUMemo.Lock()
+	instantCPUMemo.byPID = make(map[int32]float64)
+	instantCPUMemo.Unlock()
+}
+
+// instantCPUPercent returns the process's CPU usage since the previous
+// scrape (100 = one fully busy core; may exceed 100 on multi-threaded
+// processes). Results are memoized per scrape — see instantCPUMemo.
+func instantCPUPercent(p *process.Process) (float64, error) {
+	instantCPUMemo.Lock()
+	defer instantCPUMemo.Unlock()
+
+	if pct, ok := instantCPUMemo.byPID[p.Pid]; ok {
+		return pct, nil
+	}
+	pct, err := p.Percent(0)
+	if err != nil {
+		return 0, err
+	}
+	instantCPUMemo.byPID[p.Pid] = pct
+	return pct, nil
+}
 
 // liveProcesses returns a *process.Process for every currently running
 // pid, reusing cached instances from the previous scrape wherever
@@ -82,7 +114,7 @@ func liveProcesses() (map[int32]*process.Process, error) {
 }
 
 // cachedProcess returns a *process.Process for pid, reusing the
-// processCache entry when present so CPUPercent deltas stay consistent
+// processCache entry when present so Percent(0) deltas stay consistent
 // across collectors (GPU, user, process) within and between scrapes.
 // The second return is false if the process has already exited.
 func cachedProcess(pid int32) (*process.Process, bool) {
@@ -137,7 +169,7 @@ func collectUserProcess(ch chan<- prometheus.Metric) error {
 		pidStr := strconv.Itoa(int(pid))
 
 		var pct float64
-		if pcpu, err := p.CPUPercent(); err == nil {
+		if pcpu, err := instantCPUPercent(p); err == nil {
 			pct = pcpu
 			ch <- prometheus.MustNewConstMetric(processCPUPercentDesc, prometheus.GaugeValue, pct, pidStr, name, uid, owner)
 		}

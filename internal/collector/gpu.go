@@ -91,7 +91,7 @@ var (
 	)
 	gpuProcessCPUPercentDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "gpu", "process_cpu_percent"),
-		"Host CPU usage percentage of a GPU process.",
+		"Instantaneous host CPU usage percentage of a GPU process since the previous scrape (100 = one fully busy core).",
 		[]string{"index", "uuid", "pid", "process", "uid", "user", "type"}, nil,
 	)
 	gpuProcessRSSMemoryDesc = prometheus.NewDesc(
@@ -276,7 +276,7 @@ func emitGPUProcessHost(ch chan<- prometheus.Metric, labels []string, pid uint32
 	infoLabels := append(append([]string{}, labels...), status, command)
 	ch <- prometheus.MustNewConstMetric(gpuProcessInfoDesc, prometheus.GaugeValue, 1, infoLabels...)
 
-	if pct, err := proc.CPUPercent(); err == nil {
+	if pct, err := instantCPUPercent(proc); err == nil {
 		ch <- prometheus.MustNewConstMetric(gpuProcessCPUPercentDesc, prometheus.GaugeValue, pct, labels...)
 	}
 	if mi, err := proc.MemoryInfo(); err == nil && mi != nil {

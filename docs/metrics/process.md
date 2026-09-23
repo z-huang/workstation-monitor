@@ -2,7 +2,7 @@
 
 | Metric | Type | Description |
 | --- | --- | --- |
-| `process_cpu_percent{pid,process,uid,user}` | gauge | CPU usage percentage of a single process. |
+| `process_cpu_percent{pid,process,uid,user}` | gauge | Instantaneous CPU usage since the previous scrape (100 = one fully busy core; may exceed 100 for multi-threaded processes). |
 | `process_memory_used_bytes{pid,process,uid,user}` | gauge | Proportional set size (PSS) of a single process. Shared pages are divided among sharers so summing across processes approximates real memory use. |
 | `process_swap_used_bytes{pid,process,uid,user}` | gauge | Swap memory used by a single process. |
 | `process_threads{pid,process,uid,user}` | gauge | Number of threads in a single process. |

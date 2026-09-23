@@ -7,7 +7,7 @@ import (
 var (
 	processCPUPercentDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "process", "cpu_percent"),
-		"CPU usage percentage of a single process.",
+		"Instantaneous CPU usage percentage of a single process since the previous scrape (100 = one fully busy core).",
 		[]string{"pid", "process", "uid", "user"}, nil,
 	)
 	processMemoryUsedBytesDesc = prometheus.NewDesc(

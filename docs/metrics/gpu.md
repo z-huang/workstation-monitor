@@ -14,7 +14,7 @@
 | `gpu_process_encoder_utilization_percent` / `gpu_process_decoder_utilization_percent` `{index,uuid,pid,process,uid,user}` | gauge | Per-process video encoder and decoder utilization. |
 | `gpu_process_memory_used_bytes{index,uuid,pid,process,uid,user,type}` | gauge | GPU memory used by a process. |
 | `gpu_process_info{index,uuid,pid,process,uid,user,type,status,command}` | gauge | GPU process host metadata (status, cmdline); value is always 1. `command` is truncated to 512 runes. |
-| `gpu_process_cpu_percent{index,uuid,pid,process,uid,user,type}` | gauge | Host CPU usage percentage of a GPU process. |
+| `gpu_process_cpu_percent{index,uuid,pid,process,uid,user,type}` | gauge | Instantaneous host CPU usage of a GPU process since the previous scrape (100 = one fully busy core). |
 | `gpu_process_rss_memory_bytes{index,uuid,pid,process,uid,user,type}` | gauge | Host resident memory used by a GPU process. |
 | `gpu_process_host_memory_percent{index,uuid,pid,process,uid,user,type}` | gauge | Host memory usage of a GPU process as a percentage of system RAM. |
 | `gpu_process_running_seconds{index,uuid,pid,process,uid,user,type}` | gauge | Wall time since a GPU process started. |
