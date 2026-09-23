@@ -8,16 +8,18 @@ load average, network, host info) for the machine it runs on.
 ```sh
 make run
 # or
-go run ./cmd/workstation-monitor --web.listen-address=:9505
+go run ./cmd/workstation-monitor
 ```
 
-Metrics are then available at `http://localhost:9505/metrics`.
+When the listen host is omitted (default `:9505`), the process binds to a
+private IPv4 on the machine (e.g. `172.16.131.22:9505`), not all interfaces.
+Pass an explicit host to override (`0.0.0.0:9505`, `127.0.0.1:9505`, …).
 
 ### Flags
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--web.listen-address` | `:9505` | Address to listen on for HTTP requests. |
+| `--web.listen-address` | `:9505` | Address to listen on. Missing host → private IPv4. |
 | `--web.telemetry-path` | `/metrics` | Path under which to expose metrics. |
 | `--web.allowed-source-ips` | *(empty)* | Comma-separated allowed client IPs or CIDRs (e.g. `127.0.0.1,10.0.0.0/8`). Empty allows all. |
 

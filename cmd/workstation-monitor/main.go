@@ -23,13 +23,19 @@ import (
 
 func main() {
 	var (
-		listenAddress    = flag.String("web.listen-address", ":9505", "Address to listen on for HTTP requests.")
+		listenAddress    = flag.String("web.listen-address", ":9505", "Address to listen on for HTTP requests. If the host is omitted (e.g. :9505), binds to a private IPv4 address.")
 		metricsPath      = flag.String("web.telemetry-path", "/metrics", "Path under which to expose metrics.")
 		allowedSourceIPs = flag.String("web.allowed-source-ips", "", "Comma-separated list of allowed client IPs or CIDRs (e.g. 127.0.0.1,10.0.0.0/8). Empty allows all.")
 	)
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+
+	addr, err := resolveListenAddress(*listenAddress)
+	if err != nil {
+		logger.Error("resolve --web.listen-address", "err", err)
+		os.Exit(1)
+	}
 
 	allowed, err := allowlist.Parse(*allowedSourceIPs)
 	if err != nil {
@@ -58,13 +64,13 @@ func main() {
 	})
 
 	server := &http.Server{
-		Addr:    *listenAddress,
+		Addr:    addr,
 		Handler: allowed.Middleware(mux),
 	}
 
 	go func() {
 		logger.Info("starting workstation-monitor",
-			"listen_address", *listenAddress,
+			"listen_address", addr,
 			"metrics_path", *metricsPath,
 			"allowed_source_ips", *allowedSourceIPs,
 		)
