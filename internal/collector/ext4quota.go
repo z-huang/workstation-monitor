@@ -1,12 +1,10 @@
 package collector
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/csv"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -47,51 +45,24 @@ var (
 	)
 )
 
-// ext4UserQuotaOpt reports whether a single /proc/mounts option enables
+// ext4UserQuotaSuperOpts reports whether mountinfo superblock options enable
 // user quota accounting on an ext4 filesystem.
-func ext4UserQuotaOpt(opt string) bool {
-	switch {
-	case opt == "usrquota", opt == "quota":
+func ext4UserQuotaSuperOpts(opts map[string]string) bool {
+	if _, ok := opts["usrquota"]; ok {
 		return true
-	case strings.HasPrefix(opt, "usrjquota"):
-		// journaled user quota, e.g. usrjquota=aquota.user
-		return true
-	default:
-		return false
 	}
+	if _, ok := opts["quota"]; ok {
+		return true
+	}
+	// journaled user quota, e.g. usrjquota=aquota.user
+	if _, ok := opts["usrjquota"]; ok {
+		return true
+	}
+	return false
 }
 
-// ext4QuotaMountpoints returns the mountpoints of ext4 filesystems that have
-// user quota accounting enabled. It reads /proc/mounts directly rather than
-// going through gopsutil's disk.Partitions, because gopsutil (via
-// /proc/*/mountinfo) only surfaces generic VFS mount options and drops
-// filesystem-specific options such as usrquota / usrjquota=.
 func ext4QuotaMountpoints() ([]string, error) {
-	f, err := os.Open("/proc/mounts")
-	if err != nil {
-		return nil, fmt.Errorf("open /proc/mounts: %w", err)
-	}
-	defer f.Close()
-
-	var mountpoints []string
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) < 4 || fields[2] != "ext4" {
-			continue
-		}
-		mountpoint := fields[1]
-		for opt := range strings.SplitSeq(fields[3], ",") {
-			if ext4UserQuotaOpt(opt) {
-				mountpoints = append(mountpoints, mountpoint)
-				break
-			}
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("read /proc/mounts: %w", err)
-	}
-	return mountpoints, nil
+	return quotaFSMountpoints("ext4", ext4UserQuotaSuperOpts)
 }
 
 func collectExt4Quota(ch chan<- prometheus.Metric) error {
@@ -104,6 +75,10 @@ func collectExt4Quota(ch chan<- prometheus.Metric) error {
 	for _, mp := range mountpoints {
 		rows, err := runExt4QuotaReport(mp)
 		if err != nil {
+			// Mount options can list usrquota before quotaon has run.
+			if quotaNotEnabled(err) {
+				continue
+			}
 			errs = append(errs, err.Error())
 			continue
 		}

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
-	"os"
 	"os/exec"
 	"os/user"
 	"strconv"
@@ -46,45 +45,23 @@ var (
 	)
 )
 
-// quotaMountOpts are the mount options that indicate user quota accounting
-// is enabled on an XFS filesystem, whether or not limits are enforced.
-var quotaMountOpts = map[string]bool{
-	"usrquota":    true,
-	"uquota":      true,
-	"uqnoenforce": true,
+// xfsUserQuotaSuperOpts reports whether mountinfo superblock options enable
+// user quota accounting on an XFS filesystem (enforced or not).
+func xfsUserQuotaSuperOpts(opts map[string]string) bool {
+	if _, ok := opts["usrquota"]; ok {
+		return true
+	}
+	if _, ok := opts["uquota"]; ok {
+		return true
+	}
+	if _, ok := opts["uqnoenforce"]; ok {
+		return true
+	}
+	return false
 }
 
-// xfsQuotaMountpoints returns the mountpoints of XFS filesystems that have
-// user quota accounting enabled. It reads /proc/mounts directly rather than
-// going through gopsutil's disk.Partitions, because gopsutil (via
-// /proc/*/mountinfo) only surfaces generic VFS mount options (rw, relatime,
-// ...) and drops filesystem-specific superblock options such as usrquota.
 func xfsQuotaMountpoints() ([]string, error) {
-	f, err := os.Open("/proc/mounts")
-	if err != nil {
-		return nil, fmt.Errorf("open /proc/mounts: %w", err)
-	}
-	defer f.Close()
-
-	var mountpoints []string
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) < 4 || fields[2] != "xfs" {
-			continue
-		}
-		mountpoint := fields[1]
-		for opt := range strings.SplitSeq(fields[3], ",") {
-			if quotaMountOpts[opt] {
-				mountpoints = append(mountpoints, mountpoint)
-				break
-			}
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("read /proc/mounts: %w", err)
-	}
-	return mountpoints, nil
+	return quotaFSMountpoints("xfs", xfsUserQuotaSuperOpts)
 }
 
 func collectXFSQuota(ch chan<- prometheus.Metric) error {

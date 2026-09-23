@@ -5,24 +5,6 @@ import (
 	"testing"
 )
 
-func TestExt4UserQuotaOpt(t *testing.T) {
-	cases := map[string]bool{
-		"usrquota":               true,
-		"quota":                  true,
-		"usrjquota=aquota.user":  true,
-		"usrjquota":              true,
-		"grpquota":               false,
-		"grpjquota=aquota.group": false,
-		"jqfmt=vfsv1":            false,
-		"rw":                     false,
-	}
-	for opt, want := range cases {
-		if got := ext4UserQuotaOpt(opt); got != want {
-			t.Errorf("ext4UserQuotaOpt(%q)=%v, want %v", opt, got, want)
-		}
-	}
-}
-
 func TestParseExt4QuotaCSV(t *testing.T) {
 	in := `User,BlockStatus,FileStatus,BlockUsed,BlockSoftLimit,BlockHardLimit,BlockGrace,FileUsed,FileSoftLimit,FileHardLimit,FileGrace
 #10088,--,--,498000000,0,0,0,4969000,0,0,0
