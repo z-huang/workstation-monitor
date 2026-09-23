@@ -19,7 +19,7 @@ var (
 	)
 	userMemoryUsedBytesDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "user", "memory_used_bytes"),
-		"Total resident memory summed across all of a user's processes.",
+		"Total proportional set size (PSS) summed across all of a user's processes.",
 		[]string{"uid", "user"}, nil,
 	)
 	userSwapUsedBytesDesc = prometheus.NewDesc(
@@ -100,15 +100,26 @@ func cachedProcess(pid int32) (*process.Process, bool) {
 	return p, true
 }
 
-// collectUser reports, per local user, aggregate CPU, resident memory, swap,
-// process count and thread count across all of their currently running
-// processes. Processes whose owner can't be resolved (already exited, or
-// owned by a uid with no local user, e.g. inside a container) are skipped.
-func collectUser(ch chan<- prometheus.Metric) error {
+// processMemWorkers is how many concurrent /proc reads to use when loading
+// PSS/swap. smaps_rollup is expensive; parallelism keeps scrapes under
+// typical Prometheus timeouts.
+const processMemWorkers = 32
+
+// collectUserProcess reports per-process and per-user CPU, PSS, swap, and
+// thread metrics in a single pass. PSS/swap are read once per pid (in
+// parallel) and shared by both aggregations so summing user memory does
+// not double-count shared pages or double the /proc I/O cost.
+func collectUserProcess(ch chan<- prometheus.Metric) error {
 	live, err := liveProcesses()
 	if err != nil {
 		return err
 	}
+
+	pids := make([]int32, 0, len(live))
+	for pid := range live {
+		pids = append(pids, pid)
+	}
+	pss, swap := loadProcessMem(pids)
 
 	cpuPercent := make(map[string]float64) // keyed by uid
 	memUsed := make(map[string]uint64)
@@ -116,31 +127,37 @@ func collectUser(ch chan<- prometheus.Metric) error {
 	procCount := make(map[string]float64)
 	threads := make(map[string]float64)
 	names := make(map[string]string) // uid -> username
+
 	for pid, p := range live {
-		owner, err := p.Username()
-		if err != nil || owner == "" {
+		name, err := p.Name()
+		if err != nil {
+			name = ""
+		}
+		uid, owner := processOwner(uint32(pid))
+		pidStr := strconv.Itoa(int(pid))
+
+		var pct float64
+		if pcpu, err := p.CPUPercent(); err == nil {
+			pct = pcpu
+			ch <- prometheus.MustNewConstMetric(processCPUPercentDesc, prometheus.GaugeValue, pct, pidStr, name, uid, owner)
+		}
+		ch <- prometheus.MustNewConstMetric(processMemoryUsedBytesDesc, prometheus.GaugeValue, float64(pss[pid]), pidStr, name, uid, owner)
+		ch <- prometheus.MustNewConstMetric(processSwapUsedBytesDesc, prometheus.GaugeValue, float64(swap[pid]), pidStr, name, uid, owner)
+		var nThreads float64
+		if n, err := p.NumThreads(); err == nil {
+			nThreads = float64(n)
+			ch <- prometheus.MustNewConstMetric(processThreadsDesc, prometheus.GaugeValue, nThreads, pidStr, name, uid, owner)
+		}
+
+		if owner == "" {
 			continue
 		}
-		uids, err := p.Uids()
-		if err != nil || len(uids) == 0 {
-			continue
-		}
-		uid := strconv.Itoa(int(uids[0]))
 		names[uid] = owner
 		procCount[uid]++
-
-		if pct, err := p.CPUPercent(); err == nil {
-			cpuPercent[uid] += pct
-		}
-		if mi, err := p.MemoryInfo(); err == nil && mi != nil {
-			memUsed[uid] += mi.RSS
-		}
-		// MemoryInfo() reads /proc/<pid>/statm, which has no swap field.
-		// VmSwap lives in /proc/<pid>/status (same source psutil uses).
-		swapUsed[uid] += processSwapBytes(pid)
-		if n, err := p.NumThreads(); err == nil {
-			threads[uid] += float64(n)
-		}
+		cpuPercent[uid] += pct
+		memUsed[uid] += pss[pid]
+		swapUsed[uid] += swap[pid]
+		threads[uid] += nThreads
 	}
 
 	for uid, name := range names {
@@ -154,15 +171,67 @@ func collectUser(ch chan<- prometheus.Metric) error {
 	return nil
 }
 
-// processSwapBytes returns the process's VmSwap from /proc/<pid>/status, in
-// bytes. Returns 0 if the process has exited or the field can't be parsed.
-func processSwapBytes(pid int32) uint64 {
+// loadProcessMem returns PSS and swap maps for pids, reading /proc in
+// parallel and skipping kernel threads (empty cmdline).
+func loadProcessMem(pids []int32) (pss, swap map[int32]uint64) {
+	pss = make(map[int32]uint64, len(pids))
+	swap = make(map[int32]uint64, len(pids))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, processMemWorkers)
+
+	for _, pid := range pids {
+		if isKernelThread(pid) {
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(pid int32) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			p := readProcessPSSBytes(pid)
+			s := readProcessSwapBytes(pid)
+			mu.Lock()
+			pss[pid] = p
+			swap[pid] = s
+			mu.Unlock()
+		}(pid)
+	}
+	wg.Wait()
+	return pss, swap
+}
+
+// isKernelThread reports whether pid has an empty cmdline (kernel threads
+// and some zombies). They have no useful smaps_rollup; skipping them avoids
+// thousands of failing /proc opens per scrape.
+func isKernelThread(pid int32) bool {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	return err != nil || len(data) == 0
+}
+
+func readProcessSwapBytes(pid int32) uint64 {
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
 	if err != nil {
 		return 0
 	}
-	for line := range strings.SplitSeq(string(data), "\n") {
-		value, ok := strings.CutPrefix(line, "VmSwap:")
+	return parseProcKBField(string(data), "VmSwap:")
+}
+
+func readProcessPSSBytes(pid int32) uint64 {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/smaps_rollup", pid))
+	if err != nil {
+		return 0
+	}
+	return parseProcKBField(string(data), "Pss:")
+}
+
+// parseProcKBField returns the first line matching prefix (e.g. "Pss:" or
+// "VmSwap:") as bytes. Values in /proc are reported in kB. Returns 0 if
+// the prefix is missing or the value can't be parsed. Prefix must include
+// the trailing colon so "Pss:" does not match "Pss_Anon:".
+func parseProcKBField(data, prefix string) uint64 {
+	for line := range strings.SplitSeq(data, "\n") {
+		value, ok := strings.CutPrefix(line, prefix)
 		if !ok {
 			continue
 		}
@@ -170,7 +239,6 @@ func processSwapBytes(pid int32) uint64 {
 		if len(fields) == 0 {
 			return 0
 		}
-		// Value is reported in kB.
 		kb, err := strconv.ParseUint(fields[0], 10, 64)
 		if err != nil {
 			return 0
