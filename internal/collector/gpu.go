@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -157,10 +158,16 @@ func collectGPU(ch chan<- prometheus.Metric) error {
 
 	userMemory := make(map[string]uint64) // keyed by uid
 	userNames := make(map[string]string)  // uid -> username
+	var errs []error
 	for i := range count {
 		device, ret := nvml.DeviceGetHandleByIndex(i)
 		if ret != nvml.SUCCESS {
-			return fmt.Errorf("nvml.DeviceGetHandleByIndex(%d): %s", i, nvml.ErrorString(ret))
+			// A GPU that has fallen off the bus (XID error, fallen-off
+			// PCIe link) fails here while its healthy siblings keep
+			// working, so record the failure and carry on instead of
+			// dropping every later device from the scrape.
+			errs = append(errs, fmt.Errorf("nvml.DeviceGetHandleByIndex(%d): %s", i, nvml.ErrorString(ret)))
+			continue
 		}
 		collectGPUDevice(ch, device, i, userMemory, userNames)
 	}
@@ -169,7 +176,7 @@ func collectGPU(ch chan<- prometheus.Metric) error {
 		ch <- prometheus.MustNewConstMetric(gpuUserMemoryUsedDesc, prometheus.GaugeValue, float64(used), uid, userNames[uid])
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 // collectGPUDevice emits the metrics for a single GPU. Individual
