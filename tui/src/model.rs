@@ -32,6 +32,12 @@ pub struct GpuBar {
     pub free_bytes: f64,
 }
 
+impl GpuBar {
+    pub fn label(&self) -> String {
+        format!("{}:{}", self.hostname, self.index)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FleetSnapshot {
     pub hosts: Vec<Host>,

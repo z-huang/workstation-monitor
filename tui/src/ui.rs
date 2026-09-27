@@ -123,11 +123,7 @@ impl App {
                 self.hosts_scroll = (self.hosts_scroll + step).min(max);
             }
             Focus::Gpu => {
-                let n = self
-                    .snapshot
-                    .as_ref()
-                    .map(|s| gpu_display_rows(&s.gpus).len())
-                    .unwrap_or(0);
+                let n = self.snapshot.as_ref().map(|s| s.gpus.len()).unwrap_or(0);
                 let max = n.saturating_sub(gpu_visible);
                 self.gpu_scroll = (self.gpu_scroll + step).min(max);
             }
@@ -139,9 +135,8 @@ impl App {
             if self.hosts_scroll >= snap.hosts.len() && !snap.hosts.is_empty() {
                 self.hosts_scroll = snap.hosts.len() - 1;
             }
-            let gpu_rows = gpu_display_rows(&snap.gpus).len();
-            if self.gpu_scroll >= gpu_rows && gpu_rows > 0 {
-                self.gpu_scroll = gpu_rows - 1;
+            if self.gpu_scroll >= snap.gpus.len() && !snap.gpus.is_empty() {
+                self.gpu_scroll = snap.gpus.len() - 1;
             }
         }
     }
@@ -415,9 +410,8 @@ fn draw_gpu_chart(frame: &mut Frame, area: Rect, app: &App) -> usize {
         .unwrap_or(0.0)
         .max(1.0);
     let axis_max = format::nice_bytes_ceil(max_total).max(1.0);
-    let rows = gpu_display_rows(gpus);
 
-    if rows.is_empty() {
+    if gpus.is_empty() {
         frame.render_widget(
             Paragraph::new(Span::styled(
                 "  (no GPUs)",
@@ -428,7 +422,7 @@ fn draw_gpu_chart(frame: &mut Frame, area: Rect, app: &App) -> usize {
         return 0;
     }
 
-    let label_w = gpu_id_label_width(gpus);
+    let label_w = gpu_label_width(gpus);
     let free_w = 12usize;
     let gap = 1usize;
     let bar_w = (area.width as usize)
@@ -436,53 +430,23 @@ fn draw_gpu_chart(frame: &mut Frame, area: Rect, app: &App) -> usize {
         .max(4);
 
     let row_budget = area.height as usize;
-    let end = (app.gpu_scroll + row_budget).min(rows.len());
+    let end = (app.gpu_scroll + row_budget).min(gpus.len());
     let mut lines = Vec::new();
 
-    for row in &rows[app.gpu_scroll..end] {
-        match row {
-            GpuDisplayRow::HostHeader(hostname) => {
-                lines.push(Line::from(Span::styled(
-                    hostname.clone(),
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                )));
-            }
-            GpuDisplayRow::Bar(gpu) => {
-                lines.push(gpu_line(gpu, app, label_w, bar_w, free_w, axis_max));
-            }
-        }
+    for gpu in &gpus[app.gpu_scroll..end] {
+        lines.push(gpu_line(gpu, app, label_w, bar_w, free_w, axis_max));
     }
 
     frame.render_widget(Paragraph::new(lines), area);
     row_budget
 }
 
-enum GpuDisplayRow<'a> {
-    HostHeader(String),
-    Bar(&'a GpuBar),
-}
-
-fn gpu_display_rows(gpus: &[GpuBar]) -> Vec<GpuDisplayRow<'_>> {
-    let mut rows = Vec::new();
-    let mut last_host: Option<&str> = None;
-    for gpu in gpus {
-        if last_host != Some(gpu.hostname.as_str()) {
-            rows.push(GpuDisplayRow::HostHeader(gpu.hostname.clone()));
-            last_host = Some(gpu.hostname.as_str());
-        }
-        rows.push(GpuDisplayRow::Bar(gpu));
-    }
-    rows
-}
-
-fn gpu_id_label_width(gpus: &[GpuBar]) -> usize {
+fn gpu_label_width(gpus: &[GpuBar]) -> usize {
     gpus.iter()
-        .map(|g| g.index.to_string().len())
+        .map(|g| g.label().len())
         .max()
-        .unwrap_or(1)
-        .max(1)
+        .unwrap_or(8)
+        .clamp(8, 20)
 }
 
 fn gpu_line(
@@ -493,7 +457,7 @@ fn gpu_line(
     free_w: usize,
     max_total: f64,
 ) -> Line<'static> {
-    let label = format!("{:>width$}", gpu.index, width = label_w);
+    let label = format!("{:>width$}", gpu.label(), width = label_w);
     let bar_cols = ((gpu.total_bytes / max_total) * bar_w as f64).round() as usize;
     let bar_cols = bar_cols.clamp(1, bar_w);
 
@@ -551,7 +515,7 @@ fn draw_x_axis(frame: &mut Frame, area: Rect, app: &App, chart_area: Rect) {
     let axis_max = format::nice_bytes_ceil(max_total).max(1.0);
 
     let gpus = app.snapshot.as_ref().map(|s| s.gpus.as_slice()).unwrap_or(&[]);
-    let label_w = gpu_id_label_width(gpus);
+    let label_w = gpu_label_width(gpus);
     let free_w = 12usize;
     let bar_w = (chart_area.width as usize)
         .saturating_sub(label_w + free_w + 2)
