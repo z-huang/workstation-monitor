@@ -111,6 +111,11 @@ fn run_loop(
                     app.toggle_host_selection();
                 }
             }
+            KeyCode::Char('a') => {
+                if app.focus == Focus::Hosts {
+                    app.select_all_hosts();
+                }
+            }
             KeyCode::Up | KeyCode::Char('k') => app.scroll_up(false, visible.hosts),
             KeyCode::Down | KeyCode::Char('j') => {
                 app.scroll_down(false, visible.hosts, visible.gpus);

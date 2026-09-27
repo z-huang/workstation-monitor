@@ -121,6 +121,23 @@ impl App {
         self.gpu_scroll = 0;
     }
 
+    /// Select every host, or clear the selection if all are already selected.
+    pub fn select_all_hosts(&mut self) {
+        let Some(snap) = &self.snapshot else {
+            return;
+        };
+        let all: HashSet<String> = snap.hosts.iter().map(|h| h.instance.clone()).collect();
+        if all.is_empty() {
+            return;
+        }
+        if self.selected_hosts == all {
+            self.selected_hosts.clear();
+        } else {
+            self.selected_hosts = all;
+        }
+        self.gpu_scroll = 0;
+    }
+
     /// None = no filter (show all). Some = only these instances.
     pub fn selected_instances(&self) -> Option<&HashSet<String>> {
         if self.selected_hosts.is_empty() {
@@ -769,7 +786,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
         ))
     } else if app.focus == Focus::Hosts {
         Line::from(Span::raw(
-            " Tab focus  ↑↓ move  Space select  r refresh  q quit ",
+            " Tab focus  ↑↓ move  Space select  a all  r refresh  q quit ",
         ))
     } else {
         Line::from(Span::raw(" Tab focus  ↑↓ scroll  r refresh  q quit "))
