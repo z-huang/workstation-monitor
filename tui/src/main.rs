@@ -44,7 +44,7 @@ struct Args {
 fn main() -> Result<()> {
     let args = Args::parse();
     let client = PromClient::new(&args.prometheus_url)?;
-    let mut app = App::new(args.prometheus_url.clone(), args.job.clone(), args.refresh);
+    let mut app = App::new(args.refresh);
 
     enable_raw_mode()?;
     let mut out = std::io::stdout();

@@ -38,8 +38,6 @@ pub enum Focus {
 }
 
 pub struct App {
-    pub prometheus_url: String,
-    pub job: String,
     pub refresh_secs: u64,
     pub snapshot: Option<FleetSnapshot>,
     pub last_refresh: Option<DateTime<Local>>,
@@ -51,10 +49,8 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(prometheus_url: String, job: String, refresh_secs: u64) -> Self {
+    pub fn new(refresh_secs: u64) -> Self {
         Self {
-            prometheus_url,
-            job,
             refresh_secs,
             snapshot: None,
             last_refresh: None,
@@ -210,7 +206,7 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     };
     let line = Line::from(vec![
         Span::styled(
-            " fleet-tui ",
+            " Workstation Monitor ",
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
@@ -626,17 +622,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(Color::Red),
         ))
     } else {
-        Line::from(vec![
-            Span::styled(
-                format!(" {} ", app.prometheus_url),
-                Style::default().fg(Color::DarkGray),
-            ),
-            Span::styled(
-                format!("job={} ", app.job),
-                Style::default().fg(Color::DarkGray),
-            ),
-            Span::raw("  Tab focus  ↑↓ scroll  r refresh  q quit "),
-        ])
+        Line::from(Span::raw(" Tab focus  ↑↓ scroll  r refresh  q quit "))
     };
     frame.render_widget(Paragraph::new(line), area);
 }
