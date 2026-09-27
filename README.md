@@ -123,4 +123,6 @@ cargo run --release -- --prometheus-url http://192.168.204.14:9090 --job worksta
 | `--job` | `workstation` | Scrape job name (must match Prometheus) |
 | `--refresh` | `5` | Refresh interval in seconds |
 
-Keys: `Tab` focus Hosts/GPU · `↑`/`↓` or `j`/`k` scroll · `r` refresh · `q` quit
+Keys: `Tab` focus Hosts/GPU · `↑`/`↓` or `j`/`k` move/scroll · `Space`/`Enter` select host (Hosts focus) · `r` refresh · `q` quit
+
+Empty selection shows all hosts; with hosts selected, GPU bars and user charts filter to those hosts only.

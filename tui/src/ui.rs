@@ -1,5 +1,6 @@
 //! Terminal UI: hosts table + GPU stacked memory bars.
 
+use std::collections::HashSet;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Local};
@@ -13,7 +14,7 @@ use ratatui::widgets::{
 use ratatui::Frame;
 
 use crate::format;
-use crate::model::{FleetSnapshot, GpuBar, Host, UserSeries};
+use crate::model::{aggregate_user_series, FleetSnapshot, GpuBar, Host, UserSeries};
 
 const USER_PALETTE: [Color; 8] = [
     Color::Green,
@@ -44,6 +45,9 @@ pub struct App {
     pub error: Option<String>,
     pub focus: Focus,
     pub hosts_scroll: usize,
+    pub hosts_cursor: usize,
+    /// Selected host `instance` labels. Empty means show all hosts.
+    pub selected_hosts: HashSet<String>,
     pub gpu_scroll: usize,
     pub user_colors: HashMap<String, Color>,
 }
@@ -57,6 +61,8 @@ impl App {
             error: None,
             focus: Focus::Gpu,
             hosts_scroll: 0,
+            hosts_cursor: 0,
+            selected_hosts: HashSet::new(),
             gpu_scroll: 0,
             user_colors: HashMap::new(),
         }
@@ -72,6 +78,9 @@ impl App {
         {
             self.ensure_user_color(user);
         }
+        let known: HashSet<&str> = snap.hosts.iter().map(|h| h.instance.as_str()).collect();
+        self.selected_hosts
+            .retain(|inst| known.contains(inst.as_str()));
         self.snapshot = Some(snap);
         self.last_refresh = Some(Local::now());
         self.error = None;
@@ -98,11 +107,97 @@ impl App {
         };
     }
 
-    pub fn scroll_up(&mut self, page: bool) {
+    pub fn toggle_host_selection(&mut self) {
+        let Some(snap) = &self.snapshot else {
+            return;
+        };
+        let Some(host) = snap.hosts.get(self.hosts_cursor) else {
+            return;
+        };
+        let key = host.instance.clone();
+        if !self.selected_hosts.remove(&key) {
+            self.selected_hosts.insert(key);
+        }
+        self.gpu_scroll = 0;
+    }
+
+    /// None = no filter (show all). Some = only these instances.
+    pub fn selected_instances(&self) -> Option<&HashSet<String>> {
+        if self.selected_hosts.is_empty() {
+            None
+        } else {
+            Some(&self.selected_hosts)
+        }
+    }
+
+    fn selected_hostnames(&self) -> Option<HashSet<String>> {
+        let allow = self.selected_instances()?;
+        let snap = self.snapshot.as_ref()?;
+        Some(
+            snap.hosts
+                .iter()
+                .filter(|h| allow.contains(&h.instance))
+                .map(|h| h.hostname.clone())
+                .collect(),
+        )
+    }
+
+    pub fn filtered_gpus(&self) -> Vec<&GpuBar> {
+        let Some(snap) = &self.snapshot else {
+            return Vec::new();
+        };
+        match self.selected_hostnames() {
+            None => snap.gpus.iter().collect(),
+            Some(names) => snap
+                .gpus
+                .iter()
+                .filter(|g| names.contains(&g.hostname))
+                .collect(),
+        }
+    }
+
+    pub fn filtered_max_gpu_total(&self) -> f64 {
+        if self.selected_instances().is_none() {
+            return self
+                .snapshot
+                .as_ref()
+                .map(|s| s.max_gpu_total)
+                .unwrap_or(0.0);
+        }
+        self.filtered_gpus()
+            .iter()
+            .map(|g| g.total_bytes)
+            .fold(0.0_f64, f64::max)
+    }
+
+    pub fn filtered_gpu_users(&self) -> Vec<String> {
+        let mut users: Vec<String> = self
+            .filtered_gpus()
+            .iter()
+            .flat_map(|g| g.segments.iter().map(|s| s.user.clone()))
+            .collect();
+        users.sort();
+        users.dedup();
+        users
+    }
+
+    pub fn filtered_chart_series(&self, which: ChartKind) -> Vec<UserSeries> {
+        let Some(snap) = &self.snapshot else {
+            return Vec::new();
+        };
+        let raw = match which {
+            ChartKind::GpuMemory => snap.charts.gpu_memory.as_slice(),
+            ChartKind::Cpu => snap.charts.cpu.as_slice(),
+            ChartKind::Memory => snap.charts.memory.as_slice(),
+        };
+        aggregate_user_series(raw, self.selected_instances())
+    }
+
+    pub fn scroll_up(&mut self, page: bool, hosts_visible: usize) {
         let step = if page { 10 } else { 1 };
         match self.focus {
             Focus::Hosts => {
-                self.hosts_scroll = self.hosts_scroll.saturating_sub(step);
+                self.move_hosts_cursor(-(step as isize), hosts_visible);
             }
             Focus::Gpu => {
                 self.gpu_scroll = self.gpu_scroll.saturating_sub(step);
@@ -114,26 +209,51 @@ impl App {
         let step = if page { 10 } else { 1 };
         match self.focus {
             Focus::Hosts => {
-                let n = self.snapshot.as_ref().map(|s| s.hosts.len()).unwrap_or(0);
-                let max = n.saturating_sub(hosts_visible);
-                self.hosts_scroll = (self.hosts_scroll + step).min(max);
+                self.move_hosts_cursor(step as isize, hosts_visible);
             }
             Focus::Gpu => {
-                let n = self.snapshot.as_ref().map(|s| s.gpus.len()).unwrap_or(0);
+                let n = self.filtered_gpus().len();
                 let max = n.saturating_sub(gpu_visible);
                 self.gpu_scroll = (self.gpu_scroll + step).min(max);
             }
         }
     }
 
+    fn move_hosts_cursor(&mut self, delta: isize, visible: usize) {
+        let n = self.snapshot.as_ref().map(|s| s.hosts.len()).unwrap_or(0);
+        if n == 0 {
+            self.hosts_cursor = 0;
+            self.hosts_scroll = 0;
+            return;
+        }
+        let next = (self.hosts_cursor as isize + delta).clamp(0, n as isize - 1) as usize;
+        self.hosts_cursor = next;
+        let vis = visible.max(1);
+        if self.hosts_cursor < self.hosts_scroll {
+            self.hosts_scroll = self.hosts_cursor;
+        } else if self.hosts_cursor >= self.hosts_scroll + vis {
+            self.hosts_scroll = self.hosts_cursor + 1 - vis;
+        }
+    }
+
     fn clamp_scroll(&mut self) {
-        if let Some(snap) = &self.snapshot {
-            if self.hosts_scroll >= snap.hosts.len() && !snap.hosts.is_empty() {
-                self.hosts_scroll = snap.hosts.len() - 1;
+        let host_n = self.snapshot.as_ref().map(|s| s.hosts.len()).unwrap_or(0);
+        if host_n == 0 {
+            self.hosts_cursor = 0;
+            self.hosts_scroll = 0;
+        } else {
+            if self.hosts_cursor >= host_n {
+                self.hosts_cursor = host_n - 1;
             }
-            if self.gpu_scroll >= snap.gpus.len() && !snap.gpus.is_empty() {
-                self.gpu_scroll = snap.gpus.len() - 1;
+            if self.hosts_scroll >= host_n {
+                self.hosts_scroll = host_n - 1;
             }
+        }
+        let gpu_n = self.filtered_gpus().len();
+        if gpu_n == 0 {
+            self.gpu_scroll = 0;
+        } else if self.gpu_scroll >= gpu_n {
+            self.gpu_scroll = gpu_n - 1;
         }
     }
 
@@ -143,6 +263,13 @@ impl App {
             .copied()
             .unwrap_or(Color::White)
     }
+}
+
+#[derive(Clone, Copy)]
+pub enum ChartKind {
+    GpuMemory,
+    Cpu,
+    Memory,
 }
 
 pub struct VisibleRows {
@@ -218,16 +345,17 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(line), area);
 }
 
+const HOST_MARK_W: usize = 3; // "[x]" / "[ ]"
 const HOST_NAME_W: usize = 12;
 const HOST_LOAD_W: usize = 8;
 const HOST_UPTIME_W: usize = 8;
-/// Spaces before CPU / Mem / Load / Uptime columns.
+/// Spaces before CPU / Mem / Load / Uptime columns (mark+name already included).
 const HOST_GAPS: usize = 4;
 /// Minimum width for one progress column (bar + " 100%").
 const HOST_BAR_COL_MIN: usize = 16;
 
 fn host_col_widths(area_width: u16) -> (usize, usize) {
-    let fixed = HOST_NAME_W + HOST_GAPS + HOST_LOAD_W + HOST_UPTIME_W;
+    let fixed = HOST_MARK_W + 1 + HOST_NAME_W + HOST_GAPS + HOST_LOAD_W + HOST_UPTIME_W;
     let avail = (area_width as usize).saturating_sub(fixed);
     let each = (avail / 2).max(HOST_BAR_COL_MIN);
     (each, each)
@@ -240,10 +368,16 @@ fn draw_hosts(frame: &mut Frame, area: Rect, app: &App) -> usize {
     } else {
         Style::default().fg(Color::DarkGray)
     };
+    let title = if app.selected_hosts.is_empty() {
+        " HOSTS ".to_string()
+    } else {
+        format!(" HOSTS ({}/{}) ", app.selected_hosts.len(),
+            app.snapshot.as_ref().map(|s| s.hosts.len()).unwrap_or(0))
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(border)
-        .title(" HOSTS ");
+        .title(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -255,6 +389,10 @@ fn draw_hosts(frame: &mut Frame, area: Rect, app: &App) -> usize {
 
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::from(vec![
+        Span::styled(
+            format!("{:width$}", "", width = HOST_MARK_W + 1),
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
         Span::styled(
             format!("{:<width$}", "Hostname", width = HOST_NAME_W),
             Style::default().add_modifier(Modifier::BOLD),
@@ -291,8 +429,11 @@ fn draw_hosts(frame: &mut Frame, area: Rect, app: &App) -> usize {
         )));
     } else {
         let end = (app.hosts_scroll + row_budget).min(hosts.len());
-        for host in &hosts[app.hosts_scroll..end] {
-            lines.push(host_line(host, cpu_w, mem_w));
+        for (i, host) in hosts[app.hosts_scroll..end].iter().enumerate() {
+            let idx = app.hosts_scroll + i;
+            let selected = app.selected_hosts.contains(&host.instance);
+            let cursor = focused && idx == app.hosts_cursor;
+            lines.push(host_line(host, selected, cursor, cpu_w, mem_w));
         }
     }
 
@@ -300,7 +441,20 @@ fn draw_hosts(frame: &mut Frame, area: Rect, app: &App) -> usize {
     row_budget
 }
 
-fn host_line(host: &Host, cpu_w: usize, mem_w: usize) -> Line<'static> {
+fn host_line(
+    host: &Host,
+    selected: bool,
+    cursor: bool,
+    cpu_w: usize,
+    mem_w: usize,
+) -> Line<'static> {
+    let mark = if selected { "[x]" } else { "[ ]" };
+    let mark_style = if selected {
+        Style::default().fg(Color::Cyan)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    };
+
     let name = if host.up {
         format!("{:<width$}", truncate(&host.hostname, HOST_NAME_W), width = HOST_NAME_W)
     } else {
@@ -310,11 +464,17 @@ fn host_line(host: &Host, cpu_w: usize, mem_w: usize) -> Line<'static> {
             width = HOST_NAME_W.saturating_sub(1)
         )
     };
-    let name_style = if host.up {
+    let mut name_style = if host.up {
         Style::default()
     } else {
         Style::default().fg(Color::Red).add_modifier(Modifier::DIM)
     };
+    if cursor {
+        name_style = name_style
+            .fg(Color::Black)
+            .bg(Color::Cyan)
+            .add_modifier(Modifier::BOLD);
+    }
 
     let (cpu_bar, cpu_style) =
         progress_bar(host.up.then_some(host.cpu_percent).flatten(), cpu_w);
@@ -337,6 +497,7 @@ fn host_line(host: &Host, cpu_w: usize, mem_w: usize) -> Line<'static> {
     };
 
     Line::from(vec![
+        Span::styled(format!("{mark} "), mark_style),
         Span::styled(name, name_style),
         Span::styled(format!(" {cpu_bar:<cpu_w$}"), cpu_style),
         Span::styled(format!(" {mem_bar:<mem_w$}"), mem_style),
@@ -421,17 +582,8 @@ fn draw_gpu_section(frame: &mut Frame, area: Rect, app: &App) -> usize {
 }
 
 fn draw_gpu_chart(frame: &mut Frame, area: Rect, app: &App) -> usize {
-    let gpus = app
-        .snapshot
-        .as_ref()
-        .map(|s| s.gpus.as_slice())
-        .unwrap_or(&[]);
-    let max_total = app
-        .snapshot
-        .as_ref()
-        .map(|s| s.max_gpu_total)
-        .unwrap_or(0.0)
-        .max(1.0);
+    let gpus = app.filtered_gpus();
+    let max_total = app.filtered_max_gpu_total().max(1.0);
     let axis_max = format::nice_bytes_ceil(max_total).max(1.0);
 
     if gpus.is_empty() {
@@ -445,7 +597,7 @@ fn draw_gpu_chart(frame: &mut Frame, area: Rect, app: &App) -> usize {
         return 0;
     }
 
-    let label_w = gpu_label_width(gpus);
+    let label_w = gpu_label_width(&gpus);
     let free_w = 12usize;
     let gap = 1usize;
     let bar_w = (area.width as usize)
@@ -464,7 +616,7 @@ fn draw_gpu_chart(frame: &mut Frame, area: Rect, app: &App) -> usize {
     row_budget
 }
 
-fn gpu_label_width(gpus: &[GpuBar]) -> usize {
+fn gpu_label_width(gpus: &[&GpuBar]) -> usize {
     gpus.iter()
         .map(|g| g.label().len())
         .max()
@@ -526,19 +678,15 @@ fn gpu_line(
 }
 
 fn draw_x_axis(frame: &mut Frame, area: Rect, app: &App, chart_area: Rect) {
-    let max_total = app
-        .snapshot
-        .as_ref()
-        .map(|s| s.max_gpu_total)
-        .unwrap_or(0.0);
+    let max_total = app.filtered_max_gpu_total();
     if max_total <= 0.0 {
         frame.render_widget(Paragraph::new(""), area);
         return;
     }
     let axis_max = format::nice_bytes_ceil(max_total).max(1.0);
 
-    let gpus = app.snapshot.as_ref().map(|s| s.gpus.as_slice()).unwrap_or(&[]);
-    let label_w = gpu_label_width(gpus);
+    let gpus = app.filtered_gpus();
+    let label_w = gpu_label_width(&gpus);
     let free_w = 12usize;
     let bar_w = (chart_area.width as usize)
         .saturating_sub(label_w + free_w + 2)
@@ -593,10 +741,8 @@ fn legend_height(app: &App, width: u16) -> u16 {
 
 fn legend_items(app: &App) -> Vec<(String, Color)> {
     let mut items = Vec::new();
-    if let Some(snap) = &app.snapshot {
-        for user in &snap.users {
-            items.push((user.clone(), app.color_for_user(user)));
-        }
+    for user in app.filtered_gpu_users() {
+        items.push((user.clone(), app.color_for_user(&user)));
     }
     items.push(("Free".into(), FREE_COLOR));
     items
@@ -621,6 +767,10 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
             format!(" error: {err}   r retry  q quit "),
             Style::default().fg(Color::Red),
         ))
+    } else if app.focus == Focus::Hosts {
+        Line::from(Span::raw(
+            " Tab focus  ↑↓ move  Space select  r refresh  q quit ",
+        ))
     } else {
         Line::from(Span::raw(" Tab focus  ↑↓ scroll  r refresh  q quit "))
     };
@@ -643,21 +793,20 @@ fn draw_user_charts(frame: &mut Frame, area: Rect, app: &App) {
         ])
         .split(area);
 
-    let (gpu, cpu, mem, range) = match &app.snapshot {
-        Some(s) => (
-            s.charts.gpu_memory.as_slice(),
-            s.charts.cpu.as_slice(),
-            s.charts.memory.as_slice(),
-            s.charts.range_secs,
-        ),
-        None => (&[][..], &[][..], &[][..], 3600.0),
-    };
+    let range = app
+        .snapshot
+        .as_ref()
+        .map(|s| s.charts.range_secs)
+        .unwrap_or(3600.0);
+    let gpu = app.filtered_chart_series(ChartKind::GpuMemory);
+    let cpu = app.filtered_chart_series(ChartKind::Cpu);
+    let mem = app.filtered_chart_series(ChartKind::Memory);
 
     draw_series_panel(
         frame,
         panels[0],
         " GPU memory used ",
-        gpu,
+        &gpu,
         range,
         app,
         SeriesFmt::Bytes,
@@ -666,7 +815,7 @@ fn draw_user_charts(frame: &mut Frame, area: Rect, app: &App) {
         frame,
         panels[1],
         " CPU ",
-        cpu,
+        &cpu,
         range,
         app,
         SeriesFmt::CpuPercent,
@@ -675,7 +824,7 @@ fn draw_user_charts(frame: &mut Frame, area: Rect, app: &App) {
         frame,
         panels[2],
         " Memory ",
-        mem,
+        &mem,
         range,
         app,
         SeriesFmt::Bytes,

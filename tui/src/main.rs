@@ -19,7 +19,7 @@ use ratatui::Terminal;
 
 use model::fetch_fleet;
 use prom::PromClient;
-use ui::{draw, App, VisibleRows};
+use ui::{draw, App, Focus, VisibleRows};
 
 #[derive(Debug, Parser)]
 #[command(name = "fleet-tui", about = "Fleet hosts + GPU memory TUI via Prometheus")]
@@ -106,11 +106,16 @@ fn run_loop(
                 last_fetch = Instant::now();
             }
             KeyCode::Tab => app.toggle_focus(),
-            KeyCode::Up | KeyCode::Char('k') => app.scroll_up(false),
+            KeyCode::Char(' ') | KeyCode::Enter => {
+                if app.focus == Focus::Hosts {
+                    app.toggle_host_selection();
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => app.scroll_up(false, visible.hosts),
             KeyCode::Down | KeyCode::Char('j') => {
                 app.scroll_down(false, visible.hosts, visible.gpus);
             }
-            KeyCode::PageUp => app.scroll_up(true),
+            KeyCode::PageUp => app.scroll_up(true, visible.hosts),
             KeyCode::PageDown => {
                 app.scroll_down(true, visible.hosts, visible.gpus);
             }

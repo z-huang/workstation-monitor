@@ -59,6 +59,8 @@ pub struct UserCharts {
 #[derive(Debug, Clone)]
 pub struct UserSeries {
     pub user: String,
+    /// Prometheus `instance` label (empty after aggregation for display).
+    pub instance: String,
     /// Points with x in [0, range_secs] relative to window start.
     pub points: Vec<(f64, f64)>,
     pub last: f64,
@@ -116,23 +118,28 @@ fn fetch_user_charts(client: &PromClient, job_esc: &str) -> Result<UserCharts> {
         .unwrap_or(0.0);
     let start = end - CHART_RANGE_SECS;
 
+    // Keep instance so the TUI can filter charts by selected hosts.
     let gpu_expr = format!(
-        r#"sum by (user) (gpu_user_memory_used_bytes{{job="{job_esc}"}})"#
+        r#"sum by (user, instance) (gpu_user_memory_used_bytes{{job="{job_esc}"}})"#
     );
-    let cpu_expr = format!(r#"sum by (user) (user_cpu_percent{{job="{job_esc}"}})"#);
-    let mem_expr = format!(r#"sum by (user) (user_memory_used_bytes{{job="{job_esc}"}})"#);
+    let cpu_expr = format!(
+        r#"sum by (user, instance) (user_cpu_percent{{job="{job_esc}"}})"#
+    );
+    let mem_expr = format!(
+        r#"sum by (user, instance) (user_memory_used_bytes{{job="{job_esc}"}})"#
+    );
 
     let gpu_memory = client
         .query_range(&gpu_expr, start, end, CHART_STEP)
-        .map(|s| top_series(s, start))
+        .map(|s| host_user_series(s, start))
         .unwrap_or_default();
     let cpu = client
         .query_range(&cpu_expr, start, end, CHART_STEP)
-        .map(|s| top_series(s, start))
+        .map(|s| host_user_series(s, start))
         .unwrap_or_default();
     let memory = client
         .query_range(&mem_expr, start, end, CHART_STEP)
-        .map(|s| top_series(s, start))
+        .map(|s| host_user_series(s, start))
         .unwrap_or_default();
 
     Ok(UserCharts {
@@ -143,14 +150,17 @@ fn fetch_user_charts(client: &PromClient, job_esc: &str) -> Result<UserCharts> {
     })
 }
 
-fn top_series(raw: Vec<crate::prom::RangeSeries>, start: f64) -> Vec<UserSeries> {
-    let mut series: Vec<UserSeries> = raw
-        .into_iter()
+fn host_user_series(raw: Vec<crate::prom::RangeSeries>, start: f64) -> Vec<UserSeries> {
+    raw.into_iter()
         .filter_map(|s| {
             let user = s.label("user")?.to_string();
             if user.is_empty() || user == "root" {
                 return None;
             }
+            let instance = s
+                .label("instance")
+                .unwrap_or("")
+                .to_string();
             let last = s.last_value().unwrap_or(0.0);
             if last <= 0.0 && s.points.iter().all(|(_, v)| *v <= 0.0) {
                 return None;
@@ -160,13 +170,59 @@ fn top_series(raw: Vec<crate::prom::RangeSeries>, start: f64) -> Vec<UserSeries>
                 .into_iter()
                 .map(|(ts, v)| ((ts - start).max(0.0), v))
                 .collect();
-            Some(UserSeries { user, points, last })
+            Some(UserSeries {
+                user,
+                instance,
+                points,
+                last,
+            })
         })
+        .collect()
+}
+
+/// Aggregate per-instance series by user, optionally restricting to `instances`.
+/// Empty / None filter means all instances. Returns top [`CHART_TOP_N`] by last value.
+pub fn aggregate_user_series(
+    series: &[UserSeries],
+    instances: Option<&std::collections::HashSet<String>>,
+) -> Vec<UserSeries> {
+    use std::collections::BTreeMap;
+
+    let mut by_user: BTreeMap<String, BTreeMap<i64, f64>> = BTreeMap::new();
+    for s in series {
+        if let Some(allow) = instances {
+            if !allow.contains(&s.instance) {
+                continue;
+            }
+        }
+        let buckets = by_user.entry(s.user.clone()).or_default();
+        for (x, y) in &s.points {
+            let key = (x * 1000.0).round() as i64;
+            *buckets.entry(key).or_default() += *y;
+        }
+    }
+
+    let mut out: Vec<UserSeries> = by_user
+        .into_iter()
+        .map(|(user, buckets)| {
+            let points: Vec<(f64, f64)> = buckets
+                .into_iter()
+                .map(|(k, v)| (k as f64 / 1000.0, v))
+                .collect();
+            let last = points.last().map(|(_, v)| *v).unwrap_or(0.0);
+            UserSeries {
+                user,
+                instance: String::new(),
+                points,
+                last,
+            }
+        })
+        .filter(|s| s.last > 0.0 || s.points.iter().any(|(_, v)| *v > 0.0))
         .collect();
 
-    series.sort_by(|a, b| b.last.partial_cmp(&a.last).unwrap_or(std::cmp::Ordering::Equal));
-    series.truncate(CHART_TOP_N);
-    series
+    out.sort_by(|a, b| b.last.partial_cmp(&a.last).unwrap_or(std::cmp::Ordering::Equal));
+    out.truncate(CHART_TOP_N);
+    out
 }
 
 fn escape_label(s: &str) -> String {
