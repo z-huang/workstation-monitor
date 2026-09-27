@@ -222,6 +222,21 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(line), area);
 }
 
+const HOST_NAME_W: usize = 12;
+const HOST_LOAD_W: usize = 8;
+const HOST_UPTIME_W: usize = 8;
+/// Spaces before CPU / Mem / Load / Uptime columns.
+const HOST_GAPS: usize = 4;
+/// Minimum width for one progress column (bar + " 100%").
+const HOST_BAR_COL_MIN: usize = 16;
+
+fn host_col_widths(area_width: u16) -> (usize, usize) {
+    let fixed = HOST_NAME_W + HOST_GAPS + HOST_LOAD_W + HOST_UPTIME_W;
+    let avail = (area_width as usize).saturating_sub(fixed);
+    let each = (avail / 2).max(HOST_BAR_COL_MIN);
+    (each, each)
+}
+
 fn draw_hosts(frame: &mut Frame, area: Rect, app: &App) -> usize {
     let focused = app.focus == Focus::Hosts;
     let border = if focused {
@@ -240,26 +255,28 @@ fn draw_hosts(frame: &mut Frame, area: Rect, app: &App) -> usize {
         return 0;
     }
 
+    let (cpu_w, mem_w) = host_col_widths(inner.width);
+
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::from(vec![
         Span::styled(
-            format!("{:<12}", "Hostname"),
+            format!("{:<width$}", "Hostname", width = HOST_NAME_W),
             Style::default().add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!(" {:<16}", "CPU"),
+            format!(" {:<width$}", "CPU", width = cpu_w),
             Style::default().add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!(" {:<16}", "Mem"),
+            format!(" {:<width$}", "Mem", width = mem_w),
             Style::default().add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!(" {:>8}", "Load 1m"),
+            format!(" {:>width$}", "Load 1m", width = HOST_LOAD_W),
             Style::default().add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!(" {:>8}", "Uptime"),
+            format!(" {:>width$}", "Uptime", width = HOST_UPTIME_W),
             Style::default().add_modifier(Modifier::BOLD),
         ),
     ]));
@@ -279,7 +296,7 @@ fn draw_hosts(frame: &mut Frame, area: Rect, app: &App) -> usize {
     } else {
         let end = (app.hosts_scroll + row_budget).min(hosts.len());
         for host in &hosts[app.hosts_scroll..end] {
-            lines.push(host_line(host));
+            lines.push(host_line(host, cpu_w, mem_w));
         }
     }
 
@@ -287,11 +304,15 @@ fn draw_hosts(frame: &mut Frame, area: Rect, app: &App) -> usize {
     row_budget
 }
 
-fn host_line(host: &Host) -> Line<'static> {
+fn host_line(host: &Host, cpu_w: usize, mem_w: usize) -> Line<'static> {
     let name = if host.up {
-        format!("{:<12}", truncate(&host.hostname, 12))
+        format!("{:<width$}", truncate(&host.hostname, HOST_NAME_W), width = HOST_NAME_W)
     } else {
-        format!("{:<11}↓", truncate(&host.hostname, 11))
+        format!(
+            "{:<width$}↓",
+            truncate(&host.hostname, HOST_NAME_W.saturating_sub(1)),
+            width = HOST_NAME_W.saturating_sub(1)
+        )
     };
     let name_style = if host.up {
         Style::default()
@@ -299,8 +320,10 @@ fn host_line(host: &Host) -> Line<'static> {
         Style::default().fg(Color::Red).add_modifier(Modifier::DIM)
     };
 
-    let (cpu_bar, cpu_style) = progress_bar(host.up.then_some(host.cpu_percent).flatten());
-    let (mem_bar, mem_style) = progress_bar(host.up.then_some(host.mem_percent).flatten());
+    let (cpu_bar, cpu_style) =
+        progress_bar(host.up.then_some(host.cpu_percent).flatten(), cpu_w);
+    let (mem_bar, mem_style) =
+        progress_bar(host.up.then_some(host.mem_percent).flatten(), mem_w);
 
     let load = if host.up {
         host.load_1
@@ -319,26 +342,30 @@ fn host_line(host: &Host) -> Line<'static> {
 
     Line::from(vec![
         Span::styled(name, name_style),
-        Span::styled(format!(" {cpu_bar:<16}"), cpu_style),
-        Span::styled(format!(" {mem_bar:<16}"), mem_style),
-        Span::raw(format!(" {load:>8}")),
-        Span::raw(format!(" {uptime:>8}")),
+        Span::styled(format!(" {cpu_bar:<cpu_w$}"), cpu_style),
+        Span::styled(format!(" {mem_bar:<mem_w$}"), mem_style),
+        Span::raw(format!(" {load:>width$}", width = HOST_LOAD_W)),
+        Span::raw(format!(" {uptime:>width$}", width = HOST_UPTIME_W)),
     ])
 }
 
-fn progress_bar(value: Option<f64>) -> (String, Style) {
+fn progress_bar(value: Option<f64>, col_width: usize) -> (String, Style) {
+    // Reserve room for " 100%" (or " -"); bar fills the rest.
+    let pct_w = 5usize; // leading space + up to 4 chars ("100%")
+    let bar_w = col_width.saturating_sub(pct_w).max(PROGRESS_WIDTH.min(col_width));
+
     let Some(v) = value else {
         let empty: String = std::iter::repeat(BAR_EMPTY)
-            .take(PROGRESS_WIDTH)
+            .take(bar_w)
             .chain(" -".chars())
             .collect();
         return (empty, Style::default().fg(Color::DarkGray));
     };
     let v = v.clamp(0.0, 100.0);
-    let filled = ((v / 100.0) * PROGRESS_WIDTH as f64).round() as usize;
-    let filled = filled.min(PROGRESS_WIDTH);
+    let filled = ((v / 100.0) * bar_w as f64).round() as usize;
+    let filled = filled.min(bar_w);
     let mut bar = String::new();
-    for i in 0..PROGRESS_WIDTH {
+    for i in 0..bar_w {
         if i < filled {
             bar.push(BAR_FILL);
         } else {
