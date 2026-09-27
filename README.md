@@ -98,7 +98,29 @@ docker run -d --name workstation-monitor \
 
 ```yaml
 scrape_configs:
-  - job_name: workstation-monitor
+  - job_name: workstation
     static_configs:
       - targets: ["localhost:9505"]
 ```
+
+## Fleet TUI
+
+[`tui/`](tui/) is a Rust terminal UI (`fleet-tui`) that queries Prometheus and shows:
+
+- **Left:** Hosts table (CPU / Mem progress bars, Load 1m, uptime) + GPU stacked memory bars
+- **Right:** last-1h per-user charts — GPU memory, CPU %, system Memory (top 6 users; Name / Last legend)
+
+```sh
+cd tui
+cargo run --release
+# or
+cargo run --release -- --prometheus-url http://192.168.204.14:9090 --job workstation --refresh 5
+```
+
+| Flag / env | Default | Description |
+| --- | --- | --- |
+| `--prometheus-url` / `PROMETHEUS_URL` | `http://localhost:9090` | Prometheus base URL |
+| `--job` | `workstation` | Scrape job name (must match Prometheus) |
+| `--refresh` | `5` | Refresh interval in seconds |
+
+Keys: `Tab` focus Hosts/GPU · `↑`/`↓` or `j`/`k` scroll · `r` refresh · `q` quit

@@ -1,0 +1,353 @@
+//! Fleet snapshot: hosts + per-GPU memory bars.
+
+use std::collections::{BTreeMap, HashMap};
+
+use anyhow::Result;
+
+use crate::prom::{PromClient, Sample};
+
+#[derive(Debug, Clone)]
+pub struct Host {
+    pub instance: String,
+    pub hostname: String,
+    pub up: bool,
+    pub cpu_percent: Option<f64>,
+    pub mem_percent: Option<f64>,
+    pub load_1: Option<f64>,
+    pub uptime_seconds: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Segment {
+    pub user: String,
+    pub bytes: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct GpuBar {
+    pub hostname: String,
+    pub index: u32,
+    pub total_bytes: f64,
+    pub segments: Vec<Segment>,
+    pub free_bytes: f64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FleetSnapshot {
+    pub hosts: Vec<Host>,
+    pub gpus: Vec<GpuBar>,
+    pub users: Vec<String>,
+    pub max_gpu_total: f64,
+    pub charts: UserCharts,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UserCharts {
+    pub gpu_memory: Vec<UserSeries>,
+    pub cpu: Vec<UserSeries>,
+    pub memory: Vec<UserSeries>,
+    /// X-axis span in seconds (usually 3600).
+    pub range_secs: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct UserSeries {
+    pub user: String,
+    /// Points with x in [0, range_secs] relative to window start.
+    pub points: Vec<(f64, f64)>,
+    pub last: f64,
+}
+
+const CHART_TOP_N: usize = 6;
+const CHART_RANGE_SECS: f64 = 3600.0;
+const CHART_STEP: &str = "30s";
+
+pub fn fetch_fleet(client: &PromClient, job: &str) -> Result<FleetSnapshot> {
+    let job_esc = escape_label(job);
+
+    let up = client.query(&format!(r#"up{{job="{job_esc}"}}"#))?;
+    let host_info = client.query(&format!(r#"host_info{{job="{job_esc}"}}"#))?;
+    let cpu = client.query(&format!(
+        r#"avg by (instance) (cpu_usage_percent{{job="{job_esc}"}})"#
+    ))?;
+    let mem = client.query(&format!(r#"memory_used_percent{{job="{job_esc}"}}"#))?;
+    let load = client.query(&format!(r#"load_1{{job="{job_esc}"}}"#))?;
+    let uptime = client.query(&format!(r#"host_uptime_seconds{{job="{job_esc}"}}"#))?;
+    let gpu_total = client.query(&format!(r#"gpu_memory_total_bytes{{job="{job_esc}"}}"#))?;
+    let gpu_users = client.query(&format!(
+        r#"sum by (instance, index, user) (gpu_process_memory_used_bytes{{job="{job_esc}"}})"#
+    ))?;
+
+    let mut hostname_by_instance = hostname_map(&host_info);
+    merge_hostname_samples(&mut hostname_by_instance, &up);
+    merge_hostname_samples(&mut hostname_by_instance, &gpu_total);
+    let hosts = merge_hosts(
+        &up,
+        &hostname_by_instance,
+        &by_instance(&cpu),
+        &by_instance(&mem),
+        &by_instance(&load),
+        &by_instance(&uptime),
+    );
+    let (gpus, users, max_gpu_total) =
+        merge_gpus(&gpu_total, &gpu_users, &hostname_by_instance);
+
+    let charts = fetch_user_charts(client, &job_esc).unwrap_or_default();
+
+    Ok(FleetSnapshot {
+        hosts,
+        gpus,
+        users,
+        max_gpu_total,
+        charts,
+    })
+}
+
+fn fetch_user_charts(client: &PromClient, job_esc: &str) -> Result<UserCharts> {
+    let end = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    let start = end - CHART_RANGE_SECS;
+
+    let gpu_expr = format!(
+        r#"sum by (user) (gpu_user_memory_used_bytes{{job="{job_esc}"}})"#
+    );
+    let cpu_expr = format!(r#"sum by (user) (user_cpu_percent{{job="{job_esc}"}})"#);
+    let mem_expr = format!(r#"sum by (user) (user_memory_used_bytes{{job="{job_esc}"}})"#);
+
+    let gpu_memory = client
+        .query_range(&gpu_expr, start, end, CHART_STEP)
+        .map(|s| top_series(s, start))
+        .unwrap_or_default();
+    let cpu = client
+        .query_range(&cpu_expr, start, end, CHART_STEP)
+        .map(|s| top_series(s, start))
+        .unwrap_or_default();
+    let memory = client
+        .query_range(&mem_expr, start, end, CHART_STEP)
+        .map(|s| top_series(s, start))
+        .unwrap_or_default();
+
+    Ok(UserCharts {
+        gpu_memory,
+        cpu,
+        memory,
+        range_secs: CHART_RANGE_SECS,
+    })
+}
+
+fn top_series(raw: Vec<crate::prom::RangeSeries>, start: f64) -> Vec<UserSeries> {
+    let mut series: Vec<UserSeries> = raw
+        .into_iter()
+        .filter_map(|s| {
+            let user = s.label("user")?.to_string();
+            if user.is_empty() || user == "root" {
+                return None;
+            }
+            let last = s.last_value().unwrap_or(0.0);
+            if last <= 0.0 && s.points.iter().all(|(_, v)| *v <= 0.0) {
+                return None;
+            }
+            let points: Vec<(f64, f64)> = s
+                .points
+                .into_iter()
+                .map(|(ts, v)| ((ts - start).max(0.0), v))
+                .collect();
+            Some(UserSeries { user, points, last })
+        })
+        .collect();
+
+    series.sort_by(|a, b| b.last.partial_cmp(&a.last).unwrap_or(std::cmp::Ordering::Equal));
+    series.truncate(CHART_TOP_N);
+    series
+}
+
+fn escape_label(s: &str) -> String {
+    s.replace('\\', r"\\").replace('"', r#"\""#)
+}
+
+fn hostname_map(samples: &[Sample]) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for s in samples {
+        let Some(instance) = s.instance() else { continue };
+        let hostname = s
+            .label("hostname")
+            .or_else(|| s.label("exported_hostname"))
+            .unwrap_or(instance)
+            .to_string();
+        map.insert(instance.to_string(), hostname);
+    }
+    map
+}
+
+fn merge_hostname_samples(map: &mut HashMap<String, String>, samples: &[Sample]) {
+    for s in samples {
+        let Some(instance) = s.instance() else { continue };
+        if map.contains_key(instance) {
+            continue;
+        }
+        if let Some(hostname) = s.label("hostname").or_else(|| s.label("exported_hostname")) {
+            map.insert(instance.to_string(), hostname.to_string());
+        }
+    }
+}
+
+
+fn by_instance(samples: &[Sample]) -> HashMap<String, f64> {
+    let mut map = HashMap::new();
+    for s in samples {
+        if let Some(instance) = s.instance() {
+            map.insert(instance.to_string(), s.value);
+        }
+    }
+    map
+}
+
+fn merge_hosts(
+    up: &[Sample],
+    hostnames: &HashMap<String, String>,
+    cpu: &HashMap<String, f64>,
+    mem: &HashMap<String, f64>,
+    load: &HashMap<String, f64>,
+    uptime: &HashMap<String, f64>,
+) -> Vec<Host> {
+    let mut by_inst: BTreeMap<String, Host> = BTreeMap::new();
+
+    for s in up {
+        let Some(instance) = s.instance() else { continue };
+        let hostname = s
+            .label("hostname")
+            .map(str::to_string)
+            .or_else(|| hostnames.get(instance).cloned())
+            .unwrap_or_else(|| instance.to_string());
+        by_inst.insert(
+            instance.to_string(),
+            Host {
+                instance: instance.to_string(),
+                hostname,
+                up: s.value >= 1.0,
+                cpu_percent: None,
+                mem_percent: None,
+                load_1: None,
+                uptime_seconds: None,
+            },
+        );
+    }
+
+    // Include hosts only present in host_info (rare) so hostname map is complete.
+    for (instance, hostname) in hostnames {
+        by_inst.entry(instance.clone()).or_insert_with(|| Host {
+            instance: instance.clone(),
+            hostname: hostname.clone(),
+            up: false,
+            cpu_percent: None,
+            mem_percent: None,
+            load_1: None,
+            uptime_seconds: None,
+        });
+    }
+
+    for host in by_inst.values_mut() {
+        host.cpu_percent = cpu.get(&host.instance).copied();
+        host.mem_percent = mem.get(&host.instance).copied();
+        host.load_1 = load.get(&host.instance).copied();
+        host.uptime_seconds = uptime.get(&host.instance).copied();
+        if let Some(h) = hostnames.get(&host.instance) {
+            host.hostname = h.clone();
+        }
+    }
+
+    let mut hosts: Vec<Host> = by_inst.into_values().collect();
+    hosts.sort_by(|a, b| a.hostname.cmp(&b.hostname));
+    hosts
+}
+
+fn merge_gpus(
+    totals: &[Sample],
+    usage: &[Sample],
+    hostnames: &HashMap<String, String>,
+) -> (Vec<GpuBar>, Vec<String>, f64) {
+    #[derive(Default)]
+    struct Acc {
+        total: f64,
+        hostname: Option<String>,
+        segments: BTreeMap<String, f64>,
+    }
+
+    let mut bars: BTreeMap<(String, u32), Acc> = BTreeMap::new();
+
+    for s in totals {
+        let Some(instance) = s.instance() else { continue };
+        let Some(index) = parse_index(s) else { continue };
+        let acc = bars.entry((instance.to_string(), index)).or_default();
+        acc.total = s.value;
+        if acc.hostname.is_none() {
+            acc.hostname = s
+                .label("hostname")
+                .or_else(|| s.label("exported_hostname"))
+                .map(str::to_string);
+        }
+    }
+
+    for s in usage {
+        let Some(instance) = s.instance() else { continue };
+        let Some(index) = parse_index(s) else { continue };
+        let user = s.label("user").unwrap_or("unknown").to_string();
+        if s.value <= 0.0 {
+            continue;
+        }
+        *bars
+            .entry((instance.to_string(), index))
+            .or_default()
+            .segments
+            .entry(user)
+            .or_default() += s.value;
+    }
+
+    let mut user_set: BTreeMap<String, ()> = BTreeMap::new();
+    let mut gpus = Vec::new();
+    let mut max_total = 0.0_f64;
+
+    for ((instance, index), acc) in bars {
+        if acc.total <= 0.0 {
+            continue;
+        }
+        max_total = max_total.max(acc.total);
+        let hostname = acc
+            .hostname
+            .or_else(|| hostnames.get(&instance).cloned())
+            .unwrap_or_else(|| instance.clone());
+        let mut segments: Vec<Segment> = acc
+            .segments
+            .into_iter()
+            .map(|(user, bytes)| {
+                user_set.insert(user.clone(), ());
+                Segment { user, bytes }
+            })
+            .collect();
+        segments.sort_by(|a, b| b.bytes.partial_cmp(&a.bytes).unwrap_or(std::cmp::Ordering::Equal));
+        let used: f64 = segments.iter().map(|s| s.bytes).sum();
+        let free_bytes = (acc.total - used).max(0.0);
+        gpus.push(GpuBar {
+            hostname,
+            index,
+            total_bytes: acc.total,
+            segments,
+            free_bytes,
+        });
+    }
+
+    gpus.sort_by(|a, b| {
+        a.hostname
+            .cmp(&b.hostname)
+            .then_with(|| a.index.cmp(&b.index))
+    });
+
+    let users: Vec<String> = user_set.into_keys().collect();
+    (gpus, users, max_total)
+}
+
+fn parse_index(s: &Sample) -> Option<u32> {
+    s.label("index")?.parse().ok()
+}

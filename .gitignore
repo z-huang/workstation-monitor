@@ -13,3 +13,6 @@ coverage.*
 *.prof
 go.work
 go.work.sum
+
+# Rust
+**/target/
