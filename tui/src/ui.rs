@@ -340,6 +340,7 @@ pub fn draw(frame: &mut Frame, app: &App) -> VisibleRows {
 }
 
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
+    let title = " Workstation Monitor ";
     let refresh = match app.last_refresh {
         Some(t) => format!(
             "refreshed {} / {}s",
@@ -348,14 +349,17 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         ),
         None => "connecting…".to_string(),
     };
+    // trailing space after refresh
+    let used = (title.len() + refresh.len() + 1) as u16;
+    let pad = area.width.saturating_sub(used) as usize;
     let line = Line::from(vec![
         Span::styled(
-            " Workstation Monitor ",
+            title,
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::raw(" ".repeat(area.width.saturating_sub(12 + refresh.len() as u16) as usize)),
+        Span::raw(" ".repeat(pad)),
         Span::styled(refresh, Style::default().fg(Color::DarkGray)),
         Span::raw(" "),
     ]);
