@@ -146,17 +146,29 @@ func cachedProcess(pid int32) (*process.Process, bool) {
 	return p, true
 }
 
-// processWorkers is how many pids to sample concurrently. Each pid costs
-// several /proc reads (stat, status, smaps_rollup — the last one walks
-// every VMA); parallelism keeps scrapes under typical Prometheus timeouts.
+// processWorkers is how many pids to sample concurrently for the cheap
+// per-pid /proc reads (stat, status, io).
 const processWorkers = 32
+
+// pssWorkers is how many smaps_rollup page-table walks run concurrently.
+// The walk is pure kernel CPU (~28ms per GB of RSS) and gets far more
+// expensive when run in parallel against busy training processes:
+// measured on a host with ~160GB resident, one pass cost ~5.7 CPU-seconds
+// with 1-2 workers but ~26 with 32. Two workers halve wall time at almost
+// no extra CPU.
+const pssWorkers = 2
 
 // parallelFor calls fn(i) for every i in [0, n) using processWorkers
 // goroutines and returns once all calls have finished.
 func parallelFor(n int, fn func(i int)) {
+	parallelForN(n, processWorkers, fn)
+}
+
+// parallelForN is parallelFor with an explicit worker count.
+func parallelForN(n, workers int, fn func(i int)) {
 	var wg sync.WaitGroup
 	next := make(chan int)
-	for range min(processWorkers, n) {
+	for range min(workers, n) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -300,7 +312,7 @@ func loadProcessPSS(samples []processSample, ok []bool) {
 	slices.SortFunc(order, func(a, b int) int {
 		return cmp.Compare(samples[b].rss, samples[a].rss)
 	})
-	parallelFor(len(order), func(i int) {
+	parallelForN(len(order), pssWorkers, func(i int) {
 		s := &samples[order[i]]
 		s.pss = readProcessPSSBytes(s.pid)
 	})
