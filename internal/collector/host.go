@@ -2,6 +2,7 @@ package collector
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -22,8 +23,8 @@ var (
 		prometheus.BuildFQName(namespace, "host", "info"),
 		"Host information, value is always 1.",
 		[]string{
-			"hostname", "os", "platform", "platform_version", "kernel_version",
-			"architecture", "cpu_model", "cuda_version",
+			"hostname", "os", "platform", "platform_version", "os_pretty_name",
+			"kernel_version", "architecture", "cpu_model", "cuda_version",
 		}, nil,
 	)
 
@@ -40,11 +41,28 @@ func collectHost(ch chan<- prometheus.Metric) error {
 	ch <- prometheus.MustNewConstMetric(hostUptimeDesc, prometheus.GaugeValue, float64(info.Uptime))
 	ch <- prometheus.MustNewConstMetric(
 		hostInfoDesc, prometheus.GaugeValue, 1,
-		info.Hostname, info.OS, info.Platform, info.PlatformVersion, info.KernelVersion,
-		info.KernelArch, cpuModel(), cudaVersion(),
+		info.Hostname, info.OS, info.Platform, info.PlatformVersion, osPrettyName(),
+		info.KernelVersion, info.KernelArch, cpuModel(), cudaVersion(),
 	)
 
 	return nil
+}
+
+// osPrettyName returns PRETTY_NAME from /etc/os-release (e.g. "Ubuntu 24.04.4 LTS"),
+// or empty if the file is missing or the field is unset.
+func osPrettyName() string {
+	data, err := os.ReadFile("/etc/os-release")
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		key, val, ok := strings.Cut(line, "=")
+		if !ok || key != "PRETTY_NAME" {
+			continue
+		}
+		return strings.Trim(val, `"'`)
+	}
+	return ""
 }
 
 // cpuModel returns the CPU model name from the first cpu.Info entry, or
