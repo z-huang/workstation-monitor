@@ -5,6 +5,7 @@ package collector
 
 import (
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -16,6 +17,12 @@ const namespace = ""
 // on every scrape.
 type Collector struct {
 	logger *slog.Logger
+
+	// mu serializes scrapes. Sub-collectors share per-scrape and
+	// cross-scrape state (instantCPUMemo, processCache), and
+	// overlapping scrapes from several Prometheus servers would race on it
+	// and redo the expensive /proc walks concurrently.
+	mu sync.Mutex
 
 	scrapeDuration *prometheus.Desc
 	scrapeSuccess  *prometheus.Desc
@@ -44,23 +51,30 @@ type subCollector struct {
 	collect func(ch chan<- prometheus.Metric) error
 }
 
-func (c *Collector) subCollectors() []subCollector {
-	return []subCollector{
-		{"cpu", collectCPU},
-		{"memory", collectMemory},
-		{"disk", collectDisk},
-		{"smart", collectSMART},
-		{"load", collectLoad},
-		{"network", collectNetwork},
-		{"host", collectHost},
-		{"temperature", collectTemperature},
-		{"xfsquota", collectXFSQuota},
-		{"ext4quota", collectExt4Quota},
-		{"gpu", collectGPU},
-		{"process", collectUserProcess},
-		{"processio", collectProcessIO},
-		{"nfs", collectNFS},
-		{"mountstats", collectMountstats},
+// subCollectorGroups lists the sub-collectors as groups that run
+// concurrently with each other; members of one group run in order. The
+// gpu, process, and processio collectors share cached *process.Process
+// instances (see processCache) that are not safe for concurrent use, so
+// they stay in one group.
+func (c *Collector) subCollectorGroups() [][]subCollector {
+	return [][]subCollector{
+		{{"cpu", collectCPU}},
+		{{"memory", collectMemory}},
+		{{"disk", collectDisk}},
+		{{"smart", collectSMART}},
+		{{"load", collectLoad}},
+		{{"network", collectNetwork}},
+		{{"host", collectHost}},
+		{{"temperature", collectTemperature}},
+		{{"xfsquota", collectXFSQuota}},
+		{{"ext4quota", collectExt4Quota}},
+		{
+			{"gpu", collectGPU},
+			{"process", collectUserProcess},
+			{"processio", collectProcessIO},
+		},
+		{{"nfs", collectNFS}},
+		{{"mountstats", collectMountstats}},
 	}
 }
 
@@ -73,19 +87,32 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 
 // Collect implements prometheus.Collector.
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	resetInstantCPUMemo()
-	for _, sc := range c.subCollectors() {
-		start := time.Now()
-		err := sc.collect(ch)
-		duration := time.Since(start).Seconds()
-
-		ch <- prometheus.MustNewConstMetric(c.scrapeDuration, prometheus.GaugeValue, duration, sc.name)
-
-		success := 1.0
-		if err != nil {
-			success = 0.0
-			c.logger.Error("collector failed", "collector", sc.name, "err", err)
-		}
-		ch <- prometheus.MustNewConstMetric(c.scrapeSuccess, prometheus.GaugeValue, success, sc.name)
+	var wg sync.WaitGroup
+	for _, group := range c.subCollectorGroups() {
+		wg.Go(func() {
+			for _, sc := range group {
+				c.runSubCollector(sc, ch)
+			}
+		})
 	}
+	wg.Wait()
+}
+
+func (c *Collector) runSubCollector(sc subCollector, ch chan<- prometheus.Metric) {
+	start := time.Now()
+	err := sc.collect(ch)
+	duration := time.Since(start).Seconds()
+
+	ch <- prometheus.MustNewConstMetric(c.scrapeDuration, prometheus.GaugeValue, duration, sc.name)
+
+	success := 1.0
+	if err != nil {
+		success = 0.0
+		c.logger.Error("collector failed", "collector", sc.name, "err", err)
+	}
+	ch <- prometheus.MustNewConstMetric(c.scrapeSuccess, prometheus.GaugeValue, success, sc.name)
 }
