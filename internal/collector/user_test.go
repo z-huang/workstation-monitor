@@ -42,9 +42,9 @@ VmSwap:	   512 kB
 }
 
 func TestParseProcStatus(t *testing.T) {
-	user := "Name:\tpython\nUid:\t1001\t1001\t1001\t1001\nKthread:\t0\nVmSize:\t 1000 kB\nVmSwap:\t   512 kB\nThreads:\t12\n"
+	user := "Name:\tpython\nUid:\t1001\t1001\t1001\t1001\nKthread:\t0\nVmSize:\t 1000 kB\nVmRSS:\t   300 kB\nVmSwap:\t   512 kB\nThreads:\t12\n"
 	got := parseProcStatus(user)
-	want := procStatus{uid: "1001", swap: 512 * 1024, threads: 12}
+	want := procStatus{uid: "1001", rss: 300 * 1024, swap: 512 * 1024, threads: 12}
 	if got != want {
 		t.Errorf("user process: got %+v, want %+v", got, want)
 	}

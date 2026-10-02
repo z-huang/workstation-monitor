@@ -1,8 +1,10 @@
 package collector
 
 import (
+	"cmp"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -180,6 +182,9 @@ type processSample struct {
 	threads float64
 	cpu     float64
 	cpuOK   bool
+
+	rss          uint64 // only used to order PSS reads
+	kernelThread bool
 }
 
 // collectUserProcess reports per-process and per-user CPU, PSS, swap, and
@@ -201,6 +206,7 @@ func collectUserProcess(ch chan<- prometheus.Metric) error {
 	parallelFor(len(procs), func(i int) {
 		samples[i], ok[i] = sampleProcess(procs[i])
 	})
+	loadProcessPSS(samples, ok)
 
 	cpuPercent := make(map[string]float64) // keyed by uid
 	memUsed := make(map[string]uint64)
@@ -251,10 +257,10 @@ func collectUserProcess(ch chan<- prometheus.Metric) error {
 	return nil
 }
 
-// sampleProcess reads one process's metrics, parsing /proc/<pid>/status
-// only once for uid, swap, and thread count. PSS is skipped for kernel
-// threads, which have no smaps_rollup. The second return is false if the
-// process has exited.
+// sampleProcess reads one process's cheap metrics, parsing
+// /proc/<pid>/status only once for uid, RSS, swap, and thread count. PSS
+// is filled in afterwards by loadProcessPSS. The second return is false if
+// the process has exited.
 func sampleProcess(p *process.Process) (processSample, bool) {
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", p.Pid))
 	if err != nil {
@@ -274,15 +280,36 @@ func sampleProcess(p *process.Process) (processSample, bool) {
 	if pct, err := instantCPUPercent(p); err == nil {
 		s.cpu, s.cpuOK = pct, true
 	}
-	if !st.kernelThread {
-		s.pss = readProcessPSSBytes(p.Pid)
-	}
+	s.rss, s.kernelThread = st.rss, st.kernelThread
 	return s, true
+}
+
+// loadProcessPSS fills in PSS for every sampled user-space process. Reading
+// smaps_rollup walks the whole page table, so its cost grows with RSS and
+// one huge process can take most of a second; reading the largest first
+// lets that walk overlap with all the small ones instead of starting last
+// and stretching the scrape. Kernel threads have no smaps_rollup and are
+// skipped.
+func loadProcessPSS(samples []processSample, ok []bool) {
+	order := make([]int, 0, len(samples))
+	for i, s := range samples {
+		if ok[i] && !s.kernelThread {
+			order = append(order, i)
+		}
+	}
+	slices.SortFunc(order, func(a, b int) int {
+		return cmp.Compare(samples[b].rss, samples[a].rss)
+	})
+	parallelFor(len(order), func(i int) {
+		s := &samples[order[i]]
+		s.pss = readProcessPSSBytes(s.pid)
+	})
 }
 
 // procStatus holds the fields of /proc/<pid>/status this package uses.
 type procStatus struct {
 	uid          string // real uid
+	rss          uint64 // VmRSS, in bytes
 	swap         uint64 // VmSwap, in bytes
 	threads      int64
 	kernelThread bool
@@ -308,6 +335,10 @@ func parseProcStatus(data string) procStatus {
 			st.threads, _ = strconv.ParseInt(fields[0], 10, 64)
 		case "VmSize":
 			st.kernelThread = false
+		case "VmRSS":
+			if kb, err := strconv.ParseUint(fields[0], 10, 64); err == nil {
+				st.rss = kb * 1024
+			}
 		case "VmSwap":
 			if kb, err := strconv.ParseUint(fields[0], 10, 64); err == nil {
 				st.swap = kb * 1024
