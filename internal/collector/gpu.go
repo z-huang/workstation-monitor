@@ -6,7 +6,6 @@ import (
 	"math"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -394,14 +393,9 @@ func processOwner(pid uint32) (uid, name string) {
 	if err != nil {
 		return "", ""
 	}
-	for line := range strings.SplitSeq(string(data), "\n") {
-		if uidField, ok := strings.CutPrefix(line, "Uid:"); ok {
-			fields := strings.Fields(uidField)
-			if len(fields) == 0 {
-				return "", ""
-			}
-			return fields[0], userName(fields[0])
-		}
+	uid = parseProcStatus(string(data)).uid
+	if uid == "" {
+		return "", ""
 	}
-	return "", ""
+	return uid, userName(uid)
 }

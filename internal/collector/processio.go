@@ -2,6 +2,7 @@ package collector
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -37,31 +38,54 @@ var (
 // the time they're inspected, or whose I/O accounting can't be read (e.g.
 // no permission to read another user's /proc/<pid>/io), are skipped.
 func collectProcessIO(ch chan<- prometheus.Metric) error {
-	pids, err := process.Pids()
+	live, err := liveProcesses()
 	if err != nil {
-		return fmt.Errorf("process.Pids: %w", err)
+		return err
 	}
 
-	for _, pid := range pids {
-		p, err := process.NewProcess(pid)
-		if err != nil {
-			continue
-		}
+	type ioSample struct {
+		pid       int32
+		name, uid string
+		io        *process.IOCountersStat
+	}
+	procs := make([]*process.Process, 0, len(live))
+	for _, p := range live {
+		procs = append(procs, p)
+	}
+	samples := make([]ioSample, len(procs))
+	parallelFor(len(procs), func(i int) {
+		p := procs[i]
 		io, err := p.IOCounters()
 		if err != nil || io == nil {
-			continue
+			return
+		}
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", p.Pid))
+		if err != nil {
+			return
 		}
 		name, err := p.Name()
 		if err != nil {
 			name = ""
 		}
-		uid, owner := processOwner(uint32(pid))
-		pidStr := strconv.Itoa(int(pid))
+		samples[i] = ioSample{pid: p.Pid, name: name, uid: parseProcStatus(string(data)).uid, io: io}
+	})
 
-		ch <- prometheus.MustNewConstMetric(processIOReadBytesDesc, prometheus.CounterValue, float64(io.ReadBytes), pidStr, name, uid, owner)
-		ch <- prometheus.MustNewConstMetric(processIOWriteBytesDesc, prometheus.CounterValue, float64(io.WriteBytes), pidStr, name, uid, owner)
-		ch <- prometheus.MustNewConstMetric(processIOReadOpsDesc, prometheus.CounterValue, float64(io.ReadCount), pidStr, name, uid, owner)
-		ch <- prometheus.MustNewConstMetric(processIOWriteOpsDesc, prometheus.CounterValue, float64(io.WriteCount), pidStr, name, uid, owner)
+	names := make(map[string]string) // uid -> username
+	for _, s := range samples {
+		if s.io == nil {
+			continue
+		}
+		owner, ok := names[s.uid]
+		if !ok {
+			owner = userName(s.uid)
+			names[s.uid] = owner
+		}
+		pidStr := strconv.Itoa(int(s.pid))
+
+		ch <- prometheus.MustNewConstMetric(processIOReadBytesDesc, prometheus.CounterValue, float64(s.io.ReadBytes), pidStr, s.name, s.uid, owner)
+		ch <- prometheus.MustNewConstMetric(processIOWriteBytesDesc, prometheus.CounterValue, float64(s.io.WriteBytes), pidStr, s.name, s.uid, owner)
+		ch <- prometheus.MustNewConstMetric(processIOReadOpsDesc, prometheus.CounterValue, float64(s.io.ReadCount), pidStr, s.name, s.uid, owner)
+		ch <- prometheus.MustNewConstMetric(processIOWriteOpsDesc, prometheus.CounterValue, float64(s.io.WriteCount), pidStr, s.name, s.uid, owner)
 	}
 
 	return nil

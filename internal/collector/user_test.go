@@ -41,6 +41,22 @@ VmSwap:	   512 kB
 	}
 }
 
+func TestParseProcStatus(t *testing.T) {
+	user := "Name:\tpython\nUid:\t1001\t1001\t1001\t1001\nKthread:\t0\nVmSize:\t 1000 kB\nVmSwap:\t   512 kB\nThreads:\t12\n"
+	got := parseProcStatus(user)
+	want := procStatus{uid: "1001", swap: 512 * 1024, threads: 12}
+	if got != want {
+		t.Errorf("user process: got %+v, want %+v", got, want)
+	}
+
+	kthread := "Name:\tkthreadd\nUid:\t0\t0\t0\t0\nKthread:\t1\nThreads:\t1\n"
+	got = parseProcStatus(kthread)
+	want = procStatus{uid: "0", threads: 1, kernelThread: true}
+	if got != want {
+		t.Errorf("kernel thread: got %+v, want %+v", got, want)
+	}
+}
+
 func TestInstantCPUPercentMemo(t *testing.T) {
 	resetInstantCPUMemo()
 	instantCPUMemo.Lock()

@@ -49,6 +49,13 @@ var processCache = struct {
 	byPID map[int32]*process.Process
 }{byPID: make(map[int32]*process.Process)}
 
+// gopsutil re-reads /proc/stat for the boot time on every Times() call
+// unless told to cache it. On many-core hosts /proc/stat is large, and
+// paying that per pid per scrape dominated process collection.
+func init() {
+	process.EnableBootTimeCache(true)
+}
+
 // instantCPUMemo stores the Percent(0) reading for each pid within a single
 // scrape so GPU and process/user collectors share one sample. Without it,
 // the second caller would see only the tiny delta since the first call in
@@ -66,19 +73,24 @@ func resetInstantCPUMemo() {
 
 // instantCPUPercent returns the process's CPU usage since the previous
 // scrape (100 = one fully busy core; may exceed 100 on multi-threaded
-// processes). Results are memoized per scrape — see instantCPUMemo.
+// processes). Results are memoized per scrape — see instantCPUMemo. The
+// memo lock is not held across Percent so different pids can be sampled
+// in parallel; callers must not sample the same pid concurrently.
 func instantCPUPercent(p *process.Process) (float64, error) {
 	instantCPUMemo.Lock()
-	defer instantCPUMemo.Unlock()
-
-	if pct, ok := instantCPUMemo.byPID[p.Pid]; ok {
+	pct, ok := instantCPUMemo.byPID[p.Pid]
+	instantCPUMemo.Unlock()
+	if ok {
 		return pct, nil
 	}
+
 	pct, err := p.Percent(0)
 	if err != nil {
 		return 0, err
 	}
+	instantCPUMemo.Lock()
 	instantCPUMemo.byPID[p.Pid] = pct
+	instantCPUMemo.Unlock()
 	return pct, nil
 }
 
@@ -132,67 +144,103 @@ func cachedProcess(pid int32) (*process.Process, bool) {
 	return p, true
 }
 
-// processMemWorkers is how many concurrent /proc reads to use when loading
-// PSS/swap. smaps_rollup is expensive; parallelism keeps scrapes under
-// typical Prometheus timeouts.
-const processMemWorkers = 32
+// processWorkers is how many pids to sample concurrently. Each pid costs
+// several /proc reads (stat, status, smaps_rollup — the last one walks
+// every VMA); parallelism keeps scrapes under typical Prometheus timeouts.
+const processWorkers = 32
+
+// parallelFor calls fn(i) for every i in [0, n) using processWorkers
+// goroutines and returns once all calls have finished.
+func parallelFor(n int, fn func(i int)) {
+	var wg sync.WaitGroup
+	next := make(chan int)
+	for range min(processWorkers, n) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range next {
+				fn(i)
+			}
+		}()
+	}
+	for i := range n {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+}
+
+// processSample is everything collectUserProcess reports for one pid.
+type processSample struct {
+	pid     int32
+	name    string
+	uid     string
+	pss     uint64
+	swap    uint64
+	threads float64
+	cpu     float64
+	cpuOK   bool
+}
 
 // collectUserProcess reports per-process and per-user CPU, PSS, swap, and
-// thread metrics in a single pass. PSS/swap are read once per pid (in
-// parallel) and shared by both aggregations so summing user memory does
-// not double-count shared pages or double the /proc I/O cost.
+// thread metrics in a single pass. Each pid is sampled once (in parallel)
+// and shared by both aggregations so summing user memory does not
+// double-count shared pages or double the /proc I/O cost.
 func collectUserProcess(ch chan<- prometheus.Metric) error {
 	live, err := liveProcesses()
 	if err != nil {
 		return err
 	}
 
-	pids := make([]int32, 0, len(live))
-	for pid := range live {
-		pids = append(pids, pid)
+	procs := make([]*process.Process, 0, len(live))
+	for _, p := range live {
+		procs = append(procs, p)
 	}
-	pss, swap := loadProcessMem(pids)
+	samples := make([]processSample, len(procs))
+	ok := make([]bool, len(procs))
+	parallelFor(len(procs), func(i int) {
+		samples[i], ok[i] = sampleProcess(procs[i])
+	})
 
 	cpuPercent := make(map[string]float64) // keyed by uid
 	memUsed := make(map[string]uint64)
 	swapUsed := make(map[string]uint64)
 	procCount := make(map[string]float64)
 	threads := make(map[string]float64)
-	names := make(map[string]string) // uid -> username
+	names := make(map[string]string) // uid -> username; "" if unknown
 
-	for pid, p := range live {
-		name, err := p.Name()
-		if err != nil {
-			name = ""
+	for i, s := range samples {
+		if !ok[i] {
+			continue
 		}
-		uid, owner := processOwner(uint32(pid))
-		pidStr := strconv.Itoa(int(pid))
+		owner, seen := names[s.uid]
+		if !seen {
+			owner = userName(s.uid)
+			names[s.uid] = owner
+		}
+		pidStr := strconv.Itoa(int(s.pid))
 
-		var pct float64
-		if pcpu, err := instantCPUPercent(p); err == nil {
-			pct = pcpu
-			ch <- prometheus.MustNewConstMetric(processCPUPercentDesc, prometheus.GaugeValue, pct, pidStr, name, uid, owner)
+		if s.cpuOK {
+			ch <- prometheus.MustNewConstMetric(processCPUPercentDesc, prometheus.GaugeValue, s.cpu, pidStr, s.name, s.uid, owner)
 		}
-		ch <- prometheus.MustNewConstMetric(processMemoryUsedBytesDesc, prometheus.GaugeValue, float64(pss[pid]), pidStr, name, uid, owner)
-		ch <- prometheus.MustNewConstMetric(processSwapUsedBytesDesc, prometheus.GaugeValue, float64(swap[pid]), pidStr, name, uid, owner)
-		var nThreads float64
-		if n, err := p.NumThreads(); err == nil {
-			nThreads = float64(n)
-			ch <- prometheus.MustNewConstMetric(processThreadsDesc, prometheus.GaugeValue, nThreads, pidStr, name, uid, owner)
-		}
+		ch <- prometheus.MustNewConstMetric(processMemoryUsedBytesDesc, prometheus.GaugeValue, float64(s.pss), pidStr, s.name, s.uid, owner)
+		ch <- prometheus.MustNewConstMetric(processSwapUsedBytesDesc, prometheus.GaugeValue, float64(s.swap), pidStr, s.name, s.uid, owner)
+		ch <- prometheus.MustNewConstMetric(processThreadsDesc, prometheus.GaugeValue, s.threads, pidStr, s.name, s.uid, owner)
 
 		if owner == "" {
 			continue
 		}
-		names[uid] = owner
-		procCount[uid]++
-		cpuPercent[uid] += pct
-		memUsed[uid] += pss[pid]
-		swapUsed[uid] += swap[pid]
-		threads[uid] += nThreads
+		procCount[s.uid]++
+		cpuPercent[s.uid] += s.cpu
+		memUsed[s.uid] += s.pss
+		swapUsed[s.uid] += s.swap
+		threads[s.uid] += s.threads
 	}
 
 	for uid, name := range names {
+		if name == "" {
+			continue
+		}
 		ch <- prometheus.MustNewConstMetric(userCPUPercentDesc, prometheus.GaugeValue, cpuPercent[uid], uid, name)
 		ch <- prometheus.MustNewConstMetric(userMemoryUsedBytesDesc, prometheus.GaugeValue, float64(memUsed[uid]), uid, name)
 		ch <- prometheus.MustNewConstMetric(userSwapUsedBytesDesc, prometheus.GaugeValue, float64(swapUsed[uid]), uid, name)
@@ -203,50 +251,70 @@ func collectUserProcess(ch chan<- prometheus.Metric) error {
 	return nil
 }
 
-// loadProcessMem returns PSS and swap maps for pids, reading /proc in
-// parallel and skipping kernel threads (empty cmdline).
-func loadProcessMem(pids []int32) (pss, swap map[int32]uint64) {
-	pss = make(map[int32]uint64, len(pids))
-	swap = make(map[int32]uint64, len(pids))
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, processMemWorkers)
+// sampleProcess reads one process's metrics, parsing /proc/<pid>/status
+// only once for uid, swap, and thread count. PSS is skipped for kernel
+// threads, which have no smaps_rollup. The second return is false if the
+// process has exited.
+func sampleProcess(p *process.Process) (processSample, bool) {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", p.Pid))
+	if err != nil {
+		return processSample{}, false
+	}
+	st := parseProcStatus(string(data))
 
-	for _, pid := range pids {
-		if isKernelThread(pid) {
+	s := processSample{
+		pid:     p.Pid,
+		uid:     st.uid,
+		swap:    st.swap,
+		threads: float64(st.threads),
+	}
+	if name, err := p.Name(); err == nil {
+		s.name = name
+	}
+	if pct, err := instantCPUPercent(p); err == nil {
+		s.cpu, s.cpuOK = pct, true
+	}
+	if !st.kernelThread {
+		s.pss = readProcessPSSBytes(p.Pid)
+	}
+	return s, true
+}
+
+// procStatus holds the fields of /proc/<pid>/status this package uses.
+type procStatus struct {
+	uid          string // real uid
+	swap         uint64 // VmSwap, in bytes
+	threads      int64
+	kernelThread bool
+}
+
+// parseProcStatus extracts procStatus from /proc/<pid>/status in one pass.
+// Kernel threads (and zombies) have no VmSize line.
+func parseProcStatus(data string) procStatus {
+	st := procStatus{kernelThread: true}
+	for line := range strings.SplitSeq(data, "\n") {
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
 			continue
 		}
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(pid int32) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			p := readProcessPSSBytes(pid)
-			s := readProcessSwapBytes(pid)
-			mu.Lock()
-			pss[pid] = p
-			swap[pid] = s
-			mu.Unlock()
-		}(pid)
+		fields := strings.Fields(value)
+		if len(fields) == 0 {
+			continue
+		}
+		switch key {
+		case "Uid":
+			st.uid = fields[0]
+		case "Threads":
+			st.threads, _ = strconv.ParseInt(fields[0], 10, 64)
+		case "VmSize":
+			st.kernelThread = false
+		case "VmSwap":
+			if kb, err := strconv.ParseUint(fields[0], 10, 64); err == nil {
+				st.swap = kb * 1024
+			}
+		}
 	}
-	wg.Wait()
-	return pss, swap
-}
-
-// isKernelThread reports whether pid has an empty cmdline (kernel threads
-// and some zombies). They have no useful smaps_rollup; skipping them avoids
-// thousands of failing /proc opens per scrape.
-func isKernelThread(pid int32) bool {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-	return err != nil || len(data) == 0
-}
-
-func readProcessSwapBytes(pid int32) uint64 {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
-	if err != nil {
-		return 0
-	}
-	return parseProcKBField(string(data), "VmSwap:")
+	return st
 }
 
 func readProcessPSSBytes(pid int32) uint64 {
