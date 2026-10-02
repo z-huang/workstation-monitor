@@ -45,24 +45,13 @@ var (
 	)
 )
 
-// ext4UserQuotaSuperOpts reports whether mountinfo superblock options enable
-// user quota accounting on an ext4 filesystem.
-func ext4UserQuotaSuperOpts(opts map[string]string) bool {
-	if _, ok := opts["usrquota"]; ok {
-		return true
-	}
-	if _, ok := opts["quota"]; ok {
-		return true
-	}
-	// journaled user quota, e.g. usrjquota=aquota.user
-	if _, ok := opts["usrjquota"]; ok {
-		return true
-	}
-	return false
-}
-
 func ext4QuotaMountpoints() ([]string, error) {
-	return quotaFSMountpoints("ext4", ext4UserQuotaSuperOpts)
+	// Probe every whole-filesystem ext4 mount. Feature-based / hidden
+	// quotas (DQF_SYS_FILE via tune2fs -O quota + quotaon) often omit
+	// usrquota/quota/usrjquota from mountinfo SuperOptions, so option
+	// filtering would miss them. collectExt4Quota skips mounts where
+	// repquota reports that quota is not enabled.
+	return quotaFSMountpoints("ext4", func(map[string]string) bool { return true })
 }
 
 func collectExt4Quota(ch chan<- prometheus.Metric) error {
@@ -75,7 +64,8 @@ func collectExt4Quota(ch chan<- prometheus.Metric) error {
 	for _, mp := range mountpoints {
 		rows, err := runExt4QuotaReport(mp)
 		if err != nil {
-			// Mount options can list usrquota before quotaon has run.
+			// No user quota accounting on this mount (never quotaon'd, or
+			// feature-based quota not turned on).
 			if quotaNotEnabled(err) {
 				continue
 			}

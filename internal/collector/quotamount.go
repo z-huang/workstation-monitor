@@ -7,13 +7,13 @@ import (
 	"github.com/prometheus/procfs"
 )
 
-// quotaFSMountpoints returns mountpoints of filesystems of the given type that
-// have user quota enabled in their superblock options.
+// quotaFSMountpoints returns mountpoints of filesystems of the given type for
+// which hasUserQuota(superOpts) is true.
 //
 // Only whole-filesystem mounts (mountinfo Root == "/") are returned, and each
 // device (major:minor) is reported once. This skips bind mounts such as
-// systemd PrivateTmp's /tmp overlay, which inherit the parent FS's quota
-// options in /proc/mounts but are not valid targets for repquota / xfs_quota.
+// systemd PrivateTmp's /tmp overlay, which inherit the parent FS's options in
+// /proc/mounts but are not valid targets for repquota / xfs_quota.
 func quotaFSMountpoints(fstype string, hasUserQuota func(superOpts map[string]string) bool) ([]string, error) {
 	fs, err := procfs.NewDefaultFS()
 	if err != nil {

@@ -7,26 +7,6 @@ import (
 	"github.com/prometheus/procfs"
 )
 
-func TestExt4UserQuotaSuperOpts(t *testing.T) {
-	cases := []struct {
-		opts map[string]string
-		want bool
-	}{
-		{map[string]string{"usrquota": ""}, true},
-		{map[string]string{"quota": ""}, true},
-		{map[string]string{"usrjquota": "aquota.user"}, true},
-		{map[string]string{"grpquota": ""}, false},
-		{map[string]string{"grpjquota": "aquota.group"}, false},
-		{map[string]string{"jqfmt": "vfsv1"}, false},
-		{map[string]string{"rw": ""}, false},
-	}
-	for _, tc := range cases {
-		if got := ext4UserQuotaSuperOpts(tc.opts); got != tc.want {
-			t.Errorf("ext4UserQuotaSuperOpts(%v)=%v, want %v", tc.opts, got, tc.want)
-		}
-	}
-}
-
 func TestXFSUserQuotaSuperOpts(t *testing.T) {
 	cases := []struct {
 		opts map[string]string
@@ -46,13 +26,14 @@ func TestXFSUserQuotaSuperOpts(t *testing.T) {
 }
 
 func TestFilterQuotaMountpointsSkipsBindMounts(t *testing.T) {
+	always := func(map[string]string) bool { return true }
 	mounts := []*procfs.MountInfo{
 		{
 			MajorMinorVer: "8:1",
 			Root:          "/",
 			MountPoint:    "/",
 			FSType:        "ext4",
-			SuperOptions:  map[string]string{"rw": "", "usrquota": ""},
+			SuperOptions:  map[string]string{"rw": ""},
 		},
 		// systemd PrivateTmp: bind of a subdirectory onto /tmp
 		{
@@ -60,14 +41,15 @@ func TestFilterQuotaMountpointsSkipsBindMounts(t *testing.T) {
 			Root:          "/tmp/systemd-private-abc/tmp",
 			MountPoint:    "/tmp",
 			FSType:        "ext4",
-			SuperOptions:  map[string]string{"rw": "", "usrquota": ""},
+			SuperOptions:  map[string]string{"rw": ""},
 		},
 		{
 			MajorMinorVer: "9:0",
 			Root:          "/",
 			MountPoint:    "/data1",
 			FSType:        "ext4",
-			SuperOptions:  map[string]string{"rw": "", "quota": "", "usrquota": ""},
+			// Feature-based quota: no usrquota in SuperOptions.
+			SuperOptions: map[string]string{"rw": "", "stripe": "256"},
 		},
 		// whole-FS bind of /data1 elsewhere — same device, skip duplicate
 		{
@@ -75,7 +57,7 @@ func TestFilterQuotaMountpointsSkipsBindMounts(t *testing.T) {
 			Root:          "/",
 			MountPoint:    "/mnt/data1",
 			FSType:        "ext4",
-			SuperOptions:  map[string]string{"rw": "", "quota": "", "usrquota": ""},
+			SuperOptions:  map[string]string{"rw": ""},
 		},
 		{
 			MajorMinorVer: "8:2",
@@ -86,7 +68,7 @@ func TestFilterQuotaMountpointsSkipsBindMounts(t *testing.T) {
 		},
 	}
 
-	got := filterQuotaMountpoints(mounts, "ext4", ext4UserQuotaSuperOpts)
+	got := filterQuotaMountpoints(mounts, "ext4", always)
 	want := []string{"/", "/data1"}
 	if len(got) != len(want) {
 		t.Fatalf("got %v, want %v", got, want)
@@ -95,6 +77,11 @@ func TestFilterQuotaMountpointsSkipsBindMounts(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("got[%d]=%q, want %q", i, got[i], want[i])
 		}
+	}
+
+	gotXFS := filterQuotaMountpoints(mounts, "xfs", xfsUserQuotaSuperOpts)
+	if len(gotXFS) != 1 || gotXFS[0] != "/xfsdata" {
+		t.Errorf("xfs filter: got %v, want [/xfsdata]", gotXFS)
 	}
 }
 
