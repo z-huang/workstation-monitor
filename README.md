@@ -114,13 +114,33 @@ scrape_configs:
 cd tui
 cargo run --release
 # or
-cargo run --release -- --prometheus-url http://192.168.204.14:9090 --job workstation --refresh 5
+cargo run --release -- \
+  --prometheus-url http://192.168.204.14:9090 \
+  --job workstation \
+  --selector machine_type=workstation \
+  --refresh 5
 ```
+
+Extra PromQL label matchers can be set at **runtime** or baked in at **compile time**:
+
+```sh
+# Runtime (CLI, repeatable or comma-separated)
+cargo run --release -- --job workstation --selector machine_type=workstation --selector site=lab
+# same via env
+FLEET_SELECTORS=machine_type=workstation,site=lab cargo run --release -- --job workstation
+
+# Compile-time default (baked into the binary; overridden by runtime --selector / FLEET_SELECTORS)
+FLEET_DEFAULT_SELECTORS=machine_type=workstation cargo build --release
+./target/release/fleet-tui --prometheus-url http://172.16.131.11:9090 --job workstation
+```
+
+These become PromQL matchers on every query, e.g. `up{job="workstation",machine_type="workstation"}`.
 
 | Flag / env | Default | Description |
 | --- | --- | --- |
 | `--prometheus-url` / `PROMETHEUS_URL` | `http://localhost:9090` | Prometheus base URL |
 | `--job` | `workstation` | Scrape job name (must match Prometheus) |
+| `--selector` / `FLEET_SELECTORS` | _(none)_ | Extra `KEY=VALUE` label matchers (repeatable / comma-separated). Overrides compile-time `FLEET_DEFAULT_SELECTORS` |
 | `--refresh` | `5` | Refresh interval in seconds |
 
 Keys: `Tab` focus Hosts/GPU · `↑`/`↓` or `j`/`k` move/scroll · `Space`/`Enter` select host · `a` select all / clear (Hosts focus) · `r` refresh · `q` quit

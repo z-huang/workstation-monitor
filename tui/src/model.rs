@@ -70,20 +70,69 @@ const CHART_TOP_N: usize = 6;
 const CHART_RANGE_SECS: f64 = 3600.0;
 const CHART_STEP: &str = "30s";
 
-pub fn fetch_fleet(client: &PromClient, job: &str) -> Result<FleetSnapshot> {
-    let job_esc = escape_label(job);
+/// Build a PromQL label matcher string, e.g. `job="workstation",machine_type="workstation"`.
+pub fn build_matcher(job: &str, selectors: &[(String, String)]) -> String {
+    let mut parts = Vec::with_capacity(1 + selectors.len());
+    parts.push(format!(r#"job="{}""#, escape_label(job)));
+    for (k, v) in selectors {
+        parts.push(format!(r#"{}="{}""#, k, escape_label(v)));
+    }
+    parts.join(",")
+}
 
-    let up = client.query(&format!(r#"up{{job="{job_esc}"}}"#))?;
-    let host_info = client.query(&format!(r#"host_info{{job="{job_esc}"}}"#))?;
+/// Parse `KEY=VALUE` pairs into label selectors. Values may contain `=`.
+pub fn parse_selectors(raw: &[String]) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::with_capacity(raw.len());
+    for item in raw {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let (key, value) = item.split_once('=').ok_or_else(|| {
+            anyhow::anyhow!("invalid selector `{item}` (expected KEY=VALUE)")
+        })?;
+        let key = key.trim();
+        let value = value.trim();
+        if key.is_empty() {
+            anyhow::bail!("invalid selector `{item}`: empty label name");
+        }
+        if !is_label_name(key) {
+            anyhow::bail!(
+                "invalid selector `{item}`: label name must match [a-zA-Z_][a-zA-Z0-9_]*"
+            );
+        }
+        out.push((key.to_string(), value.to_string()));
+    }
+    Ok(out)
+}
+
+fn is_label_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+pub fn fetch_fleet(
+    client: &PromClient,
+    job: &str,
+    selectors: &[(String, String)],
+) -> Result<FleetSnapshot> {
+    let m = build_matcher(job, selectors);
+
+    let up = client.query(&format!(r#"up{{{m}}}"#))?;
+    let host_info = client.query(&format!(r#"host_info{{{m}}}"#))?;
     let cpu = client.query(&format!(
-        r#"avg by (instance) (cpu_usage_percent{{job="{job_esc}"}})"#
+        r#"avg by (instance) (cpu_usage_percent{{{m}}})"#
     ))?;
-    let mem = client.query(&format!(r#"memory_used_percent{{job="{job_esc}"}}"#))?;
-    let load = client.query(&format!(r#"load_1{{job="{job_esc}"}}"#))?;
-    let uptime = client.query(&format!(r#"host_uptime_seconds{{job="{job_esc}"}}"#))?;
-    let gpu_total = client.query(&format!(r#"gpu_memory_total_bytes{{job="{job_esc}"}}"#))?;
+    let mem = client.query(&format!(r#"memory_used_percent{{{m}}}"#))?;
+    let load = client.query(&format!(r#"load_1{{{m}}}"#))?;
+    let uptime = client.query(&format!(r#"host_uptime_seconds{{{m}}}"#))?;
+    let gpu_total = client.query(&format!(r#"gpu_memory_total_bytes{{{m}}}"#))?;
     let gpu_users = client.query(&format!(
-        r#"sum by (instance, index, user) (gpu_process_memory_used_bytes{{job="{job_esc}"}})"#
+        r#"sum by (instance, index, user) (gpu_process_memory_used_bytes{{{m}}})"#
     ))?;
 
     let mut hostname_by_instance = hostname_map(&host_info);
@@ -100,7 +149,7 @@ pub fn fetch_fleet(client: &PromClient, job: &str) -> Result<FleetSnapshot> {
     let (gpus, users, max_gpu_total) =
         merge_gpus(&gpu_total, &gpu_users, &hostname_by_instance);
 
-    let charts = fetch_user_charts(client, &job_esc).unwrap_or_default();
+    let charts = fetch_user_charts(client, &m).unwrap_or_default();
 
     Ok(FleetSnapshot {
         hosts,
@@ -111,7 +160,7 @@ pub fn fetch_fleet(client: &PromClient, job: &str) -> Result<FleetSnapshot> {
     })
 }
 
-fn fetch_user_charts(client: &PromClient, job_esc: &str) -> Result<UserCharts> {
+fn fetch_user_charts(client: &PromClient, matcher: &str) -> Result<UserCharts> {
     let end = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
@@ -120,13 +169,13 @@ fn fetch_user_charts(client: &PromClient, job_esc: &str) -> Result<UserCharts> {
 
     // Keep instance so the TUI can filter charts by selected hosts.
     let gpu_expr = format!(
-        r#"sum by (user, instance) (gpu_user_memory_used_bytes{{job="{job_esc}"}})"#
+        r#"sum by (user, instance) (gpu_user_memory_used_bytes{{{matcher}}})"#
     );
     let cpu_expr = format!(
-        r#"sum by (user, instance) (user_cpu_percent{{job="{job_esc}"}})"#
+        r#"sum by (user, instance) (user_cpu_percent{{{matcher}}})"#
     );
     let mem_expr = format!(
-        r#"sum by (user, instance) (user_memory_used_bytes{{job="{job_esc}"}})"#
+        r#"sum by (user, instance) (user_memory_used_bytes{{{matcher}}})"#
     );
 
     let gpu_memory = client
@@ -227,6 +276,32 @@ pub fn aggregate_user_series(
 
 fn escape_label(s: &str) -> String {
     s.replace('\\', r"\\").replace('"', r#"\""#)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matcher_includes_extra_selectors() {
+        let m = build_matcher(
+            "workstation",
+            &[("machine_type".into(), "workstation".into())],
+        );
+        assert_eq!(m, r#"job="workstation",machine_type="workstation""#);
+    }
+
+    #[test]
+    fn parse_selector_allows_equals_in_value() {
+        let parsed = parse_selectors(&["foo=a=b".into()]).unwrap();
+        assert_eq!(parsed, vec![("foo".into(), "a=b".into())]);
+    }
+
+    #[test]
+    fn parse_selector_rejects_bad_key() {
+        assert!(parse_selectors(&["1bad=x".into()]).is_err());
+        assert!(parse_selectors(&["noequals".into()]).is_err());
+    }
 }
 
 fn hostname_map(samples: &[Sample]) -> HashMap<String, String> {

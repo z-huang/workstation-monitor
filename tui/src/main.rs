@@ -17,9 +17,13 @@ use crossterm::terminal::{
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
-use model::fetch_fleet;
+use model::{fetch_fleet, parse_selectors};
 use prom::PromClient;
 use ui::{draw, App, Focus, VisibleRows};
+
+/// Compile-time default selectors (`KEY=VALUE,...`), set via:
+/// `FLEET_DEFAULT_SELECTORS=machine_type=workstation cargo build --release`
+const COMPILE_DEFAULT_SELECTORS: Option<&str> = option_env!("FLEET_DEFAULT_SELECTORS");
 
 #[derive(Debug, Parser)]
 #[command(name = "fleet-tui", about = "Fleet hosts + GPU memory TUI via Prometheus")]
@@ -36,6 +40,18 @@ struct Args {
     #[arg(long, default_value = "workstation")]
     job: String,
 
+    /// Extra PromQL label matcher (repeatable or comma-separated).
+    /// Example: `--selector machine_type=workstation`
+    /// Runtime values override compile-time `FLEET_DEFAULT_SELECTORS`.
+    #[arg(
+        long = "selector",
+        value_name = "KEY=VALUE",
+        action = clap::ArgAction::Append,
+        env = "FLEET_SELECTORS",
+        value_delimiter = ','
+    )]
+    selectors: Vec<String>,
+
     /// Refresh interval in seconds
     #[arg(long, default_value_t = 5)]
     refresh: u64,
@@ -43,6 +59,7 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    let selectors = resolve_selectors(&args.selectors)?;
     let client = PromClient::new(&args.prometheus_url)?;
     let mut app = App::new(args.refresh);
 
@@ -52,11 +69,28 @@ fn main() -> Result<()> {
     let backend = CrosstermBackend::new(out);
     let mut terminal = Terminal::new(backend)?;
 
-    let run_result = run_loop(&mut terminal, &client, &mut app, &args);
+    let run_result = run_loop(&mut terminal, &client, &mut app, &args, &selectors);
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     run_result
+}
+
+/// Prefer runtime `--selector` / `FLEET_SELECTORS`; else compile-time defaults.
+fn resolve_selectors(cli: &[String]) -> Result<Vec<(String, String)>> {
+    if !cli.is_empty() {
+        return parse_selectors(cli);
+    }
+    let Some(defaults) = COMPILE_DEFAULT_SELECTORS else {
+        return Ok(Vec::new());
+    };
+    let raw: Vec<String> = defaults
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    parse_selectors(&raw)
 }
 
 fn run_loop(
@@ -64,6 +98,7 @@ fn run_loop(
     client: &PromClient,
     app: &mut App,
     args: &Args,
+    selectors: &[(String, String)],
 ) -> Result<()> {
     let refresh = Duration::from_secs(args.refresh.max(1));
     let mut last_fetch = Instant::now()
@@ -73,7 +108,7 @@ fn run_loop(
 
     loop {
         if last_fetch.elapsed() >= refresh {
-            match fetch_fleet(client, &args.job) {
+            match fetch_fleet(client, &args.job, selectors) {
                 Ok(snap) => app.apply_snapshot(snap),
                 Err(e) => app.set_error(e.to_string()),
             }
@@ -99,7 +134,7 @@ fn run_loop(
             KeyCode::Char('q') => break,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
             KeyCode::Char('r') => {
-                match fetch_fleet(client, &args.job) {
+                match fetch_fleet(client, &args.job, selectors) {
                     Ok(snap) => app.apply_snapshot(snap),
                     Err(e) => app.set_error(e.to_string()),
                 }
