@@ -877,7 +877,7 @@ fn draw_series_panel(
         .constraints([
             Constraint::Min(20),
             Constraint::Length(1), // padding between chart and legend
-            Constraint::Length(22),
+            Constraint::Length(21),
         ])
         .split(inner);
 
