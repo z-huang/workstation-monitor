@@ -29,7 +29,9 @@ type Collector struct {
 }
 
 // New returns a Collector ready to be registered with a prometheus.Registry.
+// It starts the background PSS refresher (see pssCache).
 func New(logger *slog.Logger) *Collector {
+	go runPSSRefresher(logger)
 	return &Collector{
 		logger: logger,
 		scrapeDuration: prometheus.NewDesc(

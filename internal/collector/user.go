@@ -1,10 +1,8 @@
 package collector
 
 import (
-	"cmp"
 	"fmt"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -190,12 +188,12 @@ type processSample struct {
 	name    string
 	uid     string
 	pss     uint64
+	pssOK   bool
 	swap    uint64
 	threads float64
 	cpu     float64
 	cpuOK   bool
 
-	rss          uint64 // only used to order PSS reads
 	kernelThread bool
 }
 
@@ -218,7 +216,6 @@ func collectUserProcess(ch chan<- prometheus.Metric) error {
 	parallelFor(len(procs), func(i int) {
 		samples[i], ok[i] = sampleProcess(procs[i])
 	})
-	loadProcessPSS(samples, ok)
 
 	cpuPercent := make(map[string]float64) // keyed by uid
 	memUsed := make(map[string]uint64)
@@ -241,7 +238,9 @@ func collectUserProcess(ch chan<- prometheus.Metric) error {
 		if s.cpuOK {
 			ch <- prometheus.MustNewConstMetric(processCPUPercentDesc, prometheus.GaugeValue, s.cpu, pidStr, s.name, s.uid, owner)
 		}
-		ch <- prometheus.MustNewConstMetric(processMemoryUsedBytesDesc, prometheus.GaugeValue, float64(s.pss), pidStr, s.name, s.uid, owner)
+		if s.pssOK {
+			ch <- prometheus.MustNewConstMetric(processMemoryUsedBytesDesc, prometheus.GaugeValue, float64(s.pss), pidStr, s.name, s.uid, owner)
+		}
 		ch <- prometheus.MustNewConstMetric(processSwapUsedBytesDesc, prometheus.GaugeValue, float64(s.swap), pidStr, s.name, s.uid, owner)
 		ch <- prometheus.MustNewConstMetric(processThreadsDesc, prometheus.GaugeValue, s.threads, pidStr, s.name, s.uid, owner)
 
@@ -270,8 +269,9 @@ func collectUserProcess(ch chan<- prometheus.Metric) error {
 }
 
 // sampleProcess reads one process's cheap metrics, parsing
-// /proc/<pid>/status only once for uid, RSS, swap, and thread count. PSS
-// is filled in afterwards by loadProcessPSS. The second return is false if
+// /proc/<pid>/status only once for uid, swap, and thread count. PSS comes
+// from pssCache; a process the background refresher has not measured yet
+// has pssOK false. Kernel threads report 0. The second return is false if
 // the process has exited.
 func sampleProcess(p *process.Process) (processSample, bool) {
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", p.Pid))
@@ -292,30 +292,13 @@ func sampleProcess(p *process.Process) (processSample, bool) {
 	if pct, err := instantCPUPercent(p); err == nil {
 		s.cpu, s.cpuOK = pct, true
 	}
-	s.rss, s.kernelThread = st.rss, st.kernelThread
-	return s, true
-}
-
-// loadProcessPSS fills in PSS for every sampled user-space process. Reading
-// smaps_rollup walks the whole page table, so its cost grows with RSS and
-// one huge process can take most of a second; reading the largest first
-// lets that walk overlap with all the small ones instead of starting last
-// and stretching the scrape. Kernel threads have no smaps_rollup and are
-// skipped.
-func loadProcessPSS(samples []processSample, ok []bool) {
-	order := make([]int, 0, len(samples))
-	for i, s := range samples {
-		if ok[i] && !s.kernelThread {
-			order = append(order, i)
-		}
+	s.kernelThread = st.kernelThread
+	if s.kernelThread {
+		s.pssOK = true
+	} else {
+		s.pss, s.pssOK = cachedPSS(p.Pid)
 	}
-	slices.SortFunc(order, func(a, b int) int {
-		return cmp.Compare(samples[b].rss, samples[a].rss)
-	})
-	parallelForN(len(order), pssWorkers, func(i int) {
-		s := &samples[order[i]]
-		s.pss = readProcessPSSBytes(s.pid)
-	})
+	return s, true
 }
 
 // procStatus holds the fields of /proc/<pid>/status this package uses.
@@ -358,14 +341,6 @@ func parseProcStatus(data string) procStatus {
 		}
 	}
 	return st
-}
-
-func readProcessPSSBytes(pid int32) uint64 {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/smaps_rollup", pid))
-	if err != nil {
-		return 0
-	}
-	return parseProcKBField(string(data), "Pss:")
 }
 
 // parseProcKBField returns the first line matching prefix (e.g. "Pss:" or
