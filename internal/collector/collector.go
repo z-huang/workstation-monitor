@@ -69,8 +69,7 @@ func (c *Collector) subCollectorGroups() [][]subCollector {
 		{{"host", collectHost}},
 		{{"apt", collectApt}},
 		{{"temperature", collectTemperature}},
-		{{"xfsquota", collectXFSQuota}},
-		{{"ext4quota", collectExt4Quota}},
+		{{"quota", collectQuota}},
 		{
 			{"gpu", collectGPU},
 			{"process", collectUserProcess},

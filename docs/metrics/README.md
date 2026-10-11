@@ -18,6 +18,5 @@ Metrics are exposed at `/metrics`. Standard Go runtime and process metrics
 | User | [user.md](user.md) |
 | Process | [process.md](process.md) |
 | NFS | [nfs.md](nfs.md) |
-| XFS quota | [xfsquota.md](xfsquota.md) |
-| ext4 quota | [ext4quota.md](ext4quota.md) |
+| Quota (ext4, XFS) | [quota.md](quota.md) |
 | Scrape | [scrape.md](scrape.md) |
