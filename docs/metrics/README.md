@@ -12,6 +12,7 @@ Metrics are exposed at `/metrics`. Standard Go runtime and process metrics
 | Load | [load.md](load.md) |
 | Network | [network.md](network.md) |
 | Host | [host.md](host.md) |
+| APT updates | [apt.md](apt.md) |
 | Temperature | [temperature.md](temperature.md) |
 | GPU | [gpu.md](gpu.md) |
 | User | [user.md](user.md) |

@@ -36,6 +36,7 @@ Metrics are documented by category under [docs/metrics/](docs/metrics/):
 | Load | [load.md](docs/metrics/load.md) |
 | Network | [network.md](docs/metrics/network.md) |
 | Host | [host.md](docs/metrics/host.md) |
+| APT updates | [apt.md](docs/metrics/apt.md) |
 | Temperature | [temperature.md](docs/metrics/temperature.md) |
 | GPU | [gpu.md](docs/metrics/gpu.md) |
 | User | [user.md](docs/metrics/user.md) |
