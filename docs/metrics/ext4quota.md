@@ -1,7 +1,7 @@
 # ext4 quota
 
-Reported for whole-filesystem ext4 mounts where `repquota` can read user
-quotas. Covers classic mount options (`usrquota` / `quota` / `usrjquota=...`)
+Reported for whole-filesystem ext4 mounts with user quota accounting on, read
+via `quotactl(Q_GETNEXTQUOTA)`. Covers classic mount options (`usrquota` / `quota` / `usrjquota=...`)
 and feature-based / hidden quotas (`tune2fs -O quota` + `quotaon`) that omit
 those options from `/proc/self/mountinfo`.
 

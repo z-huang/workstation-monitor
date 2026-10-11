@@ -3,6 +3,7 @@ package collector
 import (
 	"fmt"
 	"os"
+	"os/user"
 	"strconv"
 	"strings"
 	"sync"
@@ -364,4 +365,14 @@ func parseProcKBField(data, prefix string) uint64 {
 		return kb * 1024
 	}
 	return 0
+}
+
+// userName resolves a numeric uid to a username, best-effort. It returns an
+// empty string if the uid has no corresponding local user.
+func userName(uid string) string {
+	u, err := user.LookupId(uid)
+	if err != nil {
+		return ""
+	}
+	return u.Username
 }

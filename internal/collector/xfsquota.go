@@ -1,15 +1,12 @@
 package collector
 
 import (
-	"bufio"
-	"bytes"
+	"errors"
 	"fmt"
-	"os/exec"
-	"os/user"
-	"strconv"
 	"strings"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"golang.org/x/sys/unix"
 )
 
 var (
@@ -60,38 +57,33 @@ func xfsUserQuotaSuperOpts(opts map[string]string) bool {
 	return false
 }
 
-func xfsQuotaMountpoints() ([]string, error) {
-	return quotaFSMountpoints("xfs", xfsUserQuotaSuperOpts)
-}
-
 func collectXFSQuota(ch chan<- prometheus.Metric) error {
-	mountpoints, err := xfsQuotaMountpoints()
+	mounts, err := quotaFSMounts("xfs", xfsUserQuotaSuperOpts)
 	if err != nil {
 		return err
 	}
 
 	var errs []string
-	for _, mp := range mountpoints {
-		if rows, err := runXFSQuotaReport(mp, "-b"); err != nil {
-			errs = append(errs, err.Error())
-		} else {
-			for _, r := range rows {
-				name := userName(r.id)
-				ch <- prometheus.MustNewConstMetric(xfsQuotaUsedBytesDesc, prometheus.GaugeValue, r.used*1024, mp, r.id, name)
-				ch <- prometheus.MustNewConstMetric(xfsQuotaSoftBytesDesc, prometheus.GaugeValue, r.soft*1024, mp, r.id, name)
-				ch <- prometheus.MustNewConstMetric(xfsQuotaHardBytesDesc, prometheus.GaugeValue, r.hard*1024, mp, r.id, name)
+	for _, m := range mounts {
+		mp := m.MountPoint
+		rows, err := readUserQuota(m)
+		if err != nil {
+			// XFS returns ENOSYS when quota is off entirely and ESRCH
+			// when user quota accounting is off.
+			if errors.Is(err, unix.ESRCH) || errors.Is(err, unix.ENOSYS) {
+				continue
 			}
+			errs = append(errs, fmt.Sprintf("quotactl %s: %v", mp, err))
+			continue
 		}
-
-		if rows, err := runXFSQuotaReport(mp, "-i"); err != nil {
-			errs = append(errs, err.Error())
-		} else {
-			for _, r := range rows {
-				name := userName(r.id)
-				ch <- prometheus.MustNewConstMetric(xfsQuotaUsedInodesDesc, prometheus.GaugeValue, r.used, mp, r.id, name)
-				ch <- prometheus.MustNewConstMetric(xfsQuotaSoftInodesDesc, prometheus.GaugeValue, r.soft, mp, r.id, name)
-				ch <- prometheus.MustNewConstMetric(xfsQuotaHardInodesDesc, prometheus.GaugeValue, r.hard, mp, r.id, name)
-			}
+		for _, r := range rows {
+			name := userName(r.id)
+			ch <- prometheus.MustNewConstMetric(xfsQuotaUsedBytesDesc, prometheus.GaugeValue, r.usedBytes, mp, r.id, name)
+			ch <- prometheus.MustNewConstMetric(xfsQuotaSoftBytesDesc, prometheus.GaugeValue, r.softBytes, mp, r.id, name)
+			ch <- prometheus.MustNewConstMetric(xfsQuotaHardBytesDesc, prometheus.GaugeValue, r.hardBytes, mp, r.id, name)
+			ch <- prometheus.MustNewConstMetric(xfsQuotaUsedInodesDesc, prometheus.GaugeValue, r.usedInodes, mp, r.id, name)
+			ch <- prometheus.MustNewConstMetric(xfsQuotaSoftInodesDesc, prometheus.GaugeValue, r.softInodes, mp, r.id, name)
+			ch <- prometheus.MustNewConstMetric(xfsQuotaHardInodesDesc, prometheus.GaugeValue, r.hardInodes, mp, r.id, name)
 		}
 	}
 
@@ -99,80 +91,4 @@ func collectXFSQuota(ch chan<- prometheus.Metric) error {
 		return fmt.Errorf("xfs_quota: %s", strings.Join(errs, "; "))
 	}
 	return nil
-}
-
-// quotaRow is one parsed line of `xfs_quota -x -c report` output: an
-// identifier plus used/soft/hard values (blocks or inodes, depending on
-// which report was requested).
-type quotaRow struct {
-	id               string
-	used, soft, hard float64
-}
-
-// runXFSQuotaReport runs `xfs_quota -x -c "report -u -n -N -t <unit>" <mountpoint>`
-// and parses the per-user usage rows. unit is "-b" for blocks or "-i" for
-// inodes. -t hides all-zero rows to keep cardinality down to users who
-// actually have data or a limit set on the filesystem.
-func runXFSQuotaReport(mountpoint, unit string) ([]quotaRow, error) {
-	cmd := exec.Command("xfs_quota", "-x", "-c", "report -u -n -N -t "+unit, mountpoint)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("xfs_quota report %s %s: %w: %s", unit, mountpoint, err, strings.TrimSpace(stderr.String()))
-	}
-	// xfs_quota exits 0 even when it fails to read quotas (e.g. missing
-	// CAP_SYS_ADMIN), reporting the failure per-id on stderr instead. Treat
-	// that as an error so a permissions problem surfaces as a failed scrape
-	// rather than silently exporting no metrics.
-	if stderr.Len() > 0 {
-		return nil, fmt.Errorf("xfs_quota report %s %s: %s", unit, mountpoint, uniqueLines(stderr.String()))
-	}
-
-	var rows []quotaRow
-	scanner := bufio.NewScanner(&stdout)
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) < 4 {
-			continue
-		}
-		used, err1 := strconv.ParseFloat(fields[1], 64)
-		soft, err2 := strconv.ParseFloat(fields[2], 64)
-		hard, err3 := strconv.ParseFloat(fields[3], 64)
-		if err1 != nil || err2 != nil || err3 != nil {
-			continue
-		}
-		rows = append(rows, quotaRow{
-			id:   strings.TrimPrefix(fields[0], "#"),
-			used: used, soft: soft, hard: hard,
-		})
-	}
-	return rows, scanner.Err()
-}
-
-// userName resolves a numeric uid to a username, best-effort. It returns an
-// empty string if the uid has no corresponding local user.
-func userName(uid string) string {
-	u, err := user.LookupId(uid)
-	if err != nil {
-		return ""
-	}
-	return u.Username
-}
-
-// uniqueLines collapses repeated lines (e.g. xfs_quota prints one
-// "Operation not permitted" per id it fails to query) into a short,
-// de-duplicated summary suitable for an error message.
-func uniqueLines(s string) string {
-	seen := make(map[string]bool)
-	var lines []string
-	for line := range strings.SplitSeq(strings.TrimSpace(s), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || seen[line] {
-			continue
-		}
-		seen[line] = true
-		lines = append(lines, line)
-	}
-	return strings.Join(lines, "; ")
 }
