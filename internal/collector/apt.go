@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,9 +17,14 @@ import (
 )
 
 const (
-	aptCacheTTL   = time.Hour
+	aptErrorRetry = 5 * time.Minute
 	aptGetTimeout = 60 * time.Second
 )
+
+// aptStatePaths change whenever the simulation result can change:
+// dpkg rewrites its status file on every install or removal, and
+// `apt-get update` renames fresh package lists into the lists directory.
+var aptStatePaths = []string{"/var/lib/dpkg/status", "/var/lib/apt/lists"}
 
 var (
 	aptUpgradesPendingDesc = prometheus.NewDesc(
@@ -40,6 +46,7 @@ type aptUpgrades struct {
 
 type aptSnapshot struct {
 	at       time.Time
+	state    []time.Time
 	upgrades aptUpgrades
 	err      error
 }
@@ -51,9 +58,10 @@ var aptCache struct {
 
 // collectApt reports how many packages can be upgraded on Debian/Ubuntu
 // hosts, counted from a simulated `apt-get dist-upgrade` against the
-// current package lists (it does not run `apt-get update`). Results are
-// cached for aptCacheTTL because the simulation costs over a second of
-// CPU. Hosts without apt-get report no metrics.
+// current package lists (it does not run `apt-get update`). The
+// simulation costs over a second of CPU, so its result is reused until the
+// mtime of one of aptStatePaths changes; failures are retried after
+// aptErrorRetry. Hosts without apt-get report no metrics.
 func collectApt(ch chan<- prometheus.Metric) error {
 	u, err := cachedAptUpgrades()
 	if err != nil {
@@ -71,13 +79,28 @@ func cachedAptUpgrades() (aptUpgrades, error) {
 	aptCache.Lock()
 	defer aptCache.Unlock()
 
-	if time.Since(aptCache.snap.at) < aptCacheTTL && !aptCache.snap.at.IsZero() {
-		return aptCache.snap.upgrades, aptCache.snap.err
+	state := aptState()
+	snap := aptCache.snap
+	if !snap.at.IsZero() && slices.Equal(snap.state, state) &&
+		(snap.err == nil || time.Since(snap.at) < aptErrorRetry) {
+		return snap.upgrades, snap.err
 	}
 
 	u, err := queryAptUpgrades()
-	aptCache.snap = aptSnapshot{at: time.Now(), upgrades: u, err: err}
+	aptCache.snap = aptSnapshot{at: time.Now(), state: state, upgrades: u, err: err}
 	return u, err
+}
+
+// aptState returns the mtimes of aptStatePaths, with the zero time for a
+// path that cannot be stat'ed.
+func aptState() []time.Time {
+	state := make([]time.Time, len(aptStatePaths))
+	for i, p := range aptStatePaths {
+		if fi, err := os.Stat(p); err == nil {
+			state[i] = fi.ModTime()
+		}
+	}
+	return state
 }
 
 func queryAptUpgrades() (aptUpgrades, error) {
