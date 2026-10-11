@@ -2,7 +2,6 @@ package collector
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/prometheus/procfs"
 )
@@ -13,8 +12,22 @@ import (
 // Only whole-filesystem mounts (mountinfo Root == "/") are returned, and each
 // device (major:minor) is reported once. This skips bind mounts such as
 // systemd PrivateTmp's /tmp overlay, which inherit the parent FS's options in
-// /proc/mounts but are not valid targets for repquota / xfs_quota.
+// /proc/mounts but are not valid targets for quotactl / xfs_quota.
 func quotaFSMountpoints(fstype string, hasUserQuota func(superOpts map[string]string) bool) ([]string, error) {
+	mounts, err := quotaFSMounts(fstype, hasUserQuota)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, len(mounts))
+	for i, m := range mounts {
+		out[i] = m.MountPoint
+	}
+	return out, nil
+}
+
+// quotaFSMounts is quotaFSMountpoints but returns the full mountinfo
+// entries, for callers that also need the source device.
+func quotaFSMounts(fstype string, hasUserQuota func(superOpts map[string]string) bool) ([]*procfs.MountInfo, error) {
 	fs, err := procfs.NewDefaultFS()
 	if err != nil {
 		return nil, fmt.Errorf("procfs: %w", err)
@@ -30,9 +43,9 @@ func quotaFSMountpoints(fstype string, hasUserQuota func(superOpts map[string]st
 	return filterQuotaMountpoints(mounts, fstype, hasUserQuota), nil
 }
 
-func filterQuotaMountpoints(mounts []*procfs.MountInfo, fstype string, hasUserQuota func(map[string]string) bool) []string {
+func filterQuotaMountpoints(mounts []*procfs.MountInfo, fstype string, hasUserQuota func(map[string]string) bool) []*procfs.MountInfo {
 	seen := make(map[string]bool)
-	var out []string
+	var out []*procfs.MountInfo
 	for _, m := range mounts {
 		if m.FSType != fstype || m.Root != "/" {
 			continue
@@ -44,13 +57,7 @@ func filterQuotaMountpoints(mounts []*procfs.MountInfo, fstype string, hasUserQu
 			continue
 		}
 		seen[m.MajorMinorVer] = true
-		out = append(out, m.MountPoint)
+		out = append(out, m)
 	}
 	return out
-}
-
-// quotaNotEnabled reports whether err indicates the mount has quota options
-// but accounting is not actually turned on (e.g. never quotaon'd).
-func quotaNotEnabled(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "has no quota enabled")
 }

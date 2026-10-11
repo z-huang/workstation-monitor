@@ -1,7 +1,6 @@
 package collector
 
 import (
-	"fmt"
 	"testing"
 
 	"github.com/prometheus/procfs"
@@ -74,26 +73,13 @@ func TestFilterQuotaMountpointsSkipsBindMounts(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("got[%d]=%q, want %q", i, got[i], want[i])
+		if got[i].MountPoint != want[i] {
+			t.Errorf("got[%d]=%q, want %q", i, got[i].MountPoint, want[i])
 		}
 	}
 
 	gotXFS := filterQuotaMountpoints(mounts, "xfs", xfsUserQuotaSuperOpts)
-	if len(gotXFS) != 1 || gotXFS[0] != "/xfsdata" {
+	if len(gotXFS) != 1 || gotXFS[0].MountPoint != "/xfsdata" {
 		t.Errorf("xfs filter: got %v, want [/xfsdata]", gotXFS)
-	}
-}
-
-func TestQuotaNotEnabled(t *testing.T) {
-	err := fmt.Errorf("repquota /tmp: exit status 1: repquota: Mountpoint (or device) /tmp not found or has no quota enabled.")
-	if !quotaNotEnabled(err) {
-		t.Fatal("expected quotaNotEnabled")
-	}
-	if quotaNotEnabled(fmt.Errorf("permission denied")) {
-		t.Fatal("did not expect quotaNotEnabled")
-	}
-	if quotaNotEnabled(nil) {
-		t.Fatal("nil should not match")
 	}
 }

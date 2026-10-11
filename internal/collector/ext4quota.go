@@ -1,15 +1,16 @@
 package collector
 
 import (
-	"bytes"
-	"encoding/csv"
+	"errors"
 	"fmt"
-	"io"
-	"os/exec"
+	"math"
 	"strconv"
 	"strings"
+	"unsafe"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/procfs"
+	"golang.org/x/sys/unix"
 )
 
 var (
@@ -45,31 +46,32 @@ var (
 	)
 )
 
-func ext4QuotaMountpoints() ([]string, error) {
+func ext4QuotaMounts() ([]*procfs.MountInfo, error) {
 	// Probe every whole-filesystem ext4 mount. Feature-based / hidden
 	// quotas (DQF_SYS_FILE via tune2fs -O quota + quotaon) often omit
 	// usrquota/quota/usrjquota from mountinfo SuperOptions, so option
 	// filtering would miss them. collectExt4Quota skips mounts where
-	// repquota reports that quota is not enabled.
-	return quotaFSMountpoints("ext4", func(map[string]string) bool { return true })
+	// quotactl reports that quota is not enabled.
+	return quotaFSMounts("ext4", func(map[string]string) bool { return true })
 }
 
 func collectExt4Quota(ch chan<- prometheus.Metric) error {
-	mountpoints, err := ext4QuotaMountpoints()
+	mounts, err := ext4QuotaMounts()
 	if err != nil {
 		return err
 	}
 
 	var errs []string
-	for _, mp := range mountpoints {
-		rows, err := runExt4QuotaReport(mp)
+	for _, m := range mounts {
+		mp := m.MountPoint
+		rows, err := readExt4Quota(m)
 		if err != nil {
-			// No user quota accounting on this mount (never quotaon'd, or
-			// feature-based quota not turned on).
-			if quotaNotEnabled(err) {
+			// ESRCH: no user quota accounting on this mount (never
+			// quotaon'd, or feature-based quota not turned on).
+			if errors.Is(err, unix.ESRCH) {
 				continue
 			}
-			errs = append(errs, err.Error())
+			errs = append(errs, fmt.Sprintf("quotactl %s: %v", mp, err))
 			continue
 		}
 		for _, r := range rows {
@@ -89,85 +91,119 @@ func collectExt4Quota(ch chan<- prometheus.Metric) error {
 	return nil
 }
 
-// ext4QuotaRow is one parsed user row from `repquota -O csv`.
+// ext4QuotaRow is one user's quota entry.
 type ext4QuotaRow struct {
 	id                                 string
 	usedBytes, softBytes, hardBytes    float64
 	usedInodes, softInodes, hardInodes float64
 }
 
-// runExt4QuotaReport runs `repquota -u -n -O csv <mountpoint>` and parses
-// per-user usage rows. Without -v, users with zero usage and no limits are
-// omitted, keeping cardinality down (analogous to xfs_quota report -t).
-// Block columns are in 1K blocks; we convert to bytes.
-func runExt4QuotaReport(mountpoint string) ([]ext4QuotaRow, error) {
-	cmd := exec.Command("repquota", "-u", "-n", "-O", "csv", mountpoint)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("repquota %s: %w: %s", mountpoint, err, strings.TrimSpace(stderr.String()))
-	}
-	if stderr.Len() > 0 {
-		return nil, fmt.Errorf("repquota %s: %s", mountpoint, uniqueLines(stderr.String()))
-	}
-	rows, err := parseExt4QuotaCSV(&stdout)
-	if err != nil {
-		return nil, fmt.Errorf("repquota %s: %w", mountpoint, err)
-	}
-	return rows, nil
+// From <linux/quota.h>.
+const (
+	qGetNextQuota = 0x800009
+	usrQuota      = 0
+	// qifBlockSize is the unit of dqb_bhardlimit / dqb_bsoftlimit
+	// (QIF_DQBLKSIZE); dqb_curspace is already in bytes.
+	qifBlockSize = 1024
+)
+
+// ifNextDqblk mirrors struct if_nextdqblk from <linux/quota.h>.
+type ifNextDqblk struct {
+	BHardLimit uint64
+	BSoftLimit uint64
+	CurSpace   uint64
+	IHardLimit uint64
+	ISoftLimit uint64
+	CurInodes  uint64
+	BTime      uint64
+	ITime      uint64
+	Valid      uint32
+	ID         uint32
 }
 
-// parseExt4QuotaCSV parses the CSV output of `repquota -O csv`.
-// Expected header:
+// readExt4Quota walks the user quotas of mount m with Q_GETNEXTQUOTA,
+// one syscall per user that has a quota entry.
 //
-//	User,BlockStatus,FileStatus,BlockUsed,BlockSoftLimit,BlockHardLimit,BlockGrace,FileUsed,FileSoftLimit,FileHardLimit,FileGrace
-func parseExt4QuotaCSV(r io.Reader) ([]ext4QuotaRow, error) {
-	cr := csv.NewReader(r)
-	cr.FieldsPerRecord = -1
-	cr.ReuseRecord = true
+// It prefers quotactl on the block device: quotactl_fd treats
+// Q_GETNEXTQUOTA as a write command and calls mnt_want_write on the fd's
+// mount, so it fails with EROFS when the mount is read-only in our
+// namespace (e.g. systemd ProtectSystem=strict). quotactl_fd is used only
+// when no matching device node is found (e.g. /dev/root in a container).
+func readExt4Quota(m *procfs.MountInfo) ([]ext4QuotaRow, error) {
+	cmd := uintptr(qGetNextQuota<<8 | usrQuota)
 
-	header, err := cr.Read()
-	if err == io.EOF {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read csv header: %w", err)
-	}
-	if len(header) < 11 || header[0] != "User" {
-		return nil, fmt.Errorf("unexpected csv header: %q", header)
-	}
-
-	var rows []ext4QuotaRow
-	for {
-		rec, err := cr.Read()
-		if err == io.EOF {
-			break
-		}
+	if dev := quotaBlockDevice(m); dev != "" {
+		devp, err := unix.BytePtrFromString(dev)
 		if err != nil {
-			return nil, fmt.Errorf("read csv row: %w", err)
+			return nil, err
 		}
-		if len(rec) < 11 {
-			continue
-		}
-		blockUsed, err1 := strconv.ParseFloat(rec[3], 64)
-		blockSoft, err2 := strconv.ParseFloat(rec[4], 64)
-		blockHard, err3 := strconv.ParseFloat(rec[5], 64)
-		fileUsed, err4 := strconv.ParseFloat(rec[7], 64)
-		fileSoft, err5 := strconv.ParseFloat(rec[8], 64)
-		fileHard, err6 := strconv.ParseFloat(rec[9], 64)
-		if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil || err6 != nil {
-			continue
-		}
-		rows = append(rows, ext4QuotaRow{
-			id:         strings.TrimPrefix(rec[0], "#"),
-			usedBytes:  blockUsed * 1024,
-			softBytes:  blockSoft * 1024,
-			hardBytes:  blockHard * 1024,
-			usedInodes: fileUsed,
-			softInodes: fileSoft,
-			hardInodes: fileHard,
+		return scanNextQuota(func(id uint32) (ifNextDqblk, error) {
+			var d ifNextDqblk
+			_, _, errno := unix.Syscall6(unix.SYS_QUOTACTL, cmd, uintptr(unsafe.Pointer(devp)), uintptr(id), uintptr(unsafe.Pointer(&d)), 0, 0)
+			if errno != 0 {
+				return d, errno
+			}
+			return d, nil
 		})
 	}
-	return rows, nil
+
+	fd, err := unix.Open(m.MountPoint, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer unix.Close(fd)
+	return scanNextQuota(func(id uint32) (ifNextDqblk, error) {
+		var d ifNextDqblk
+		_, _, errno := unix.Syscall6(unix.SYS_QUOTACTL_FD, uintptr(fd), cmd, uintptr(id), uintptr(unsafe.Pointer(&d)), 0, 0)
+		if errno != 0 {
+			return d, errno
+		}
+		return d, nil
+	})
+}
+
+// quotaBlockDevice returns a block device node for m's filesystem, checking
+// that its major:minor matches the mount, or "" if none is found.
+func quotaBlockDevice(m *procfs.MountInfo) string {
+	for _, p := range []string{m.Source, "/dev/block/" + m.MajorMinorVer} {
+		var st unix.Stat_t
+		if unix.Stat(p, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFBLK {
+			continue
+		}
+		if fmt.Sprintf("%d:%d", unix.Major(st.Rdev), unix.Minor(st.Rdev)) == m.MajorMinorVer {
+			return p
+		}
+	}
+	return ""
+}
+
+// scanNextQuota iterates ids with getNext (a Q_GETNEXTQUOTA call) until the
+// kernel reports ENOENT. Like repquota without -v, users with zero usage and
+// no limits are omitted to keep cardinality down.
+func scanNextQuota(getNext func(id uint32) (ifNextDqblk, error)) ([]ext4QuotaRow, error) {
+	var rows []ext4QuotaRow
+	for id := uint32(0); ; {
+		d, err := getNext(id)
+		if errors.Is(err, unix.ENOENT) {
+			return rows, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if d.CurSpace != 0 || d.CurInodes != 0 || d.BSoftLimit != 0 || d.BHardLimit != 0 || d.ISoftLimit != 0 || d.IHardLimit != 0 {
+			rows = append(rows, ext4QuotaRow{
+				id:         strconv.FormatUint(uint64(d.ID), 10),
+				usedBytes:  float64(d.CurSpace),
+				softBytes:  float64(d.BSoftLimit * qifBlockSize),
+				hardBytes:  float64(d.BHardLimit * qifBlockSize),
+				usedInodes: float64(d.CurInodes),
+				softInodes: float64(d.ISoftLimit),
+				hardInodes: float64(d.IHardLimit),
+			})
+		}
+		if d.ID == math.MaxUint32 {
+			return rows, nil
+		}
+		id = d.ID + 1
+	}
 }
