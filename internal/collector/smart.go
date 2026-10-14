@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"strings"
 	"sync"
@@ -15,8 +16,8 @@ import (
 )
 
 const (
-	smartCacheTTL   = 5 * time.Minute
-	smartctlTimeout = 10 * time.Second
+	smartRefreshInterval = 5 * time.Minute
+	smartctlTimeout      = 10 * time.Second
 )
 
 var (
@@ -71,25 +72,50 @@ type smartSnapshot struct {
 	err     error
 }
 
+// smartCache holds the most recent smartctl pass, filled by
+// runSMARTRefresher. Each smartctl call takes up to a second or more per
+// disk, so it is kept off the scrape path. Values may be up to one refresh
+// interval old; before the first pass completes no SMART metrics are
+// exported.
 var smartCache struct {
-	sync.Mutex
+	sync.RWMutex
 	snap smartSnapshot
 }
 
-// collectSMART reports per-disk SMART health via smartctl. Results are
-// cached for smartCacheTTL because smartctl is slow and Prometheus scrapes
-// are typically much more frequent. Missing smartctl, an empty device list,
-// or per-device permission errors are treated as "no metrics" rather than a
-// hard collector failure.
+// runSMARTRefresher refreshes smartCache forever: one pass, then wait until
+// smartRefreshInterval after that pass started.
+func runSMARTRefresher(logger *slog.Logger) {
+	for {
+		start := time.Now()
+		devices, err := querySMARTDevices()
+		smartCache.Lock()
+		smartCache.snap = smartSnapshot{at: start, devices: devices, err: err}
+		smartCache.Unlock()
+		if err != nil && !errors.Is(err, exec.ErrNotFound) {
+			logger.Error("smart refresh failed", "err", err)
+		} else {
+			logger.Debug("smart refreshed", "devices", len(devices), "duration", time.Since(start))
+		}
+		time.Sleep(time.Until(start.Add(smartRefreshInterval)))
+	}
+}
+
+// collectSMART reports per-disk SMART health from the last smartctl pass
+// (see smartCache). Missing smartctl, an empty device list, or per-device
+// permission errors are treated as "no metrics" rather than a hard
+// collector failure.
 func collectSMART(ch chan<- prometheus.Metric) error {
-	devices, err := cachedSMARTDevices()
-	if err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
+	smartCache.RLock()
+	snap := smartCache.snap
+	smartCache.RUnlock()
+
+	if snap.err != nil {
+		if errors.Is(snap.err, exec.ErrNotFound) {
 			return nil
 		}
-		return err
+		return snap.err
 	}
-	for _, d := range devices {
+	for _, d := range snap.devices {
 		emitSMARTDevice(ch, d)
 	}
 	return nil
@@ -119,19 +145,6 @@ func emitSMARTDevice(ch chan<- prometheus.Metric, d smartDevice) {
 	}
 }
 
-func cachedSMARTDevices() ([]smartDevice, error) {
-	smartCache.Lock()
-	defer smartCache.Unlock()
-
-	if time.Since(smartCache.snap.at) < smartCacheTTL && !smartCache.snap.at.IsZero() {
-		return smartCache.snap.devices, smartCache.snap.err
-	}
-
-	devices, err := querySMARTDevices()
-	smartCache.snap = smartSnapshot{at: time.Now(), devices: devices, err: err}
-	return devices, err
-}
-
 func querySMARTDevices() ([]smartDevice, error) {
 	scanOut, err := runSmartctl("--scan", "-j")
 	if err != nil {
@@ -143,14 +156,29 @@ func querySMARTDevices() ([]smartDevice, error) {
 		return nil, fmt.Errorf("smartctl --scan: parse json: %w", err)
 	}
 
+	// Query all devices concurrently; each smartctl call blocks on device
+	// I/O, so a sequential pass grows linearly with the number of disks.
+	results := make([]*smartDevice, len(scan.Devices))
+	var wg sync.WaitGroup
+	for i, dev := range scan.Devices {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			d, err := querySMARTDevice(dev)
+			if err != nil {
+				// Permission denied / unsupported device — skip, don't fail the scrape.
+				return
+			}
+			results[i] = &d
+		}()
+	}
+	wg.Wait()
+
 	var devices []smartDevice
-	for _, dev := range scan.Devices {
-		d, err := querySMARTDevice(dev)
-		if err != nil {
-			// Permission denied / unsupported device — skip, don't fail the scrape.
-			continue
+	for _, d := range results {
+		if d != nil {
+			devices = append(devices, *d)
 		}
-		devices = append(devices, d)
 	}
 	return devices, nil
 }
