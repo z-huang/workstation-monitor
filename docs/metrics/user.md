@@ -7,3 +7,4 @@
 | `user_swap_used_bytes{uid,user}` | gauge | Total swap memory summed across a user's processes. |
 | `user_process_count{uid,user}` | gauge | Number of processes owned by a user. |
 | `user_threads{uid,user}` | gauge | Total thread count summed across a user's processes. |
+| `user_load_1{uid,user}` / `user_load_5` / `user_load_15` | gauge | A user's share of the load average: their runnable (R) and uninterruptible (D) threads, counted every 5s and averaged with the kernel's 1/5/15-minute decay, so the values across users roughly sum to `load_*`. Starts at 0 when the exporter starts; idle users drop out once all three fall below 0.005. |
