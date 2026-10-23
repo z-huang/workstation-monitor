@@ -66,7 +66,8 @@ pub struct UserSeries {
     pub last: f64,
 }
 
-const CHART_TOP_N: usize = 6;
+/// GPU bar segment for processes hidden by `--min-uid`.
+pub const OTHER_USER: &str = "other";
 const CHART_RANGE_SECS: f64 = 3600.0;
 const CHART_STEP: &str = "30s";
 
@@ -119,6 +120,7 @@ pub fn fetch_fleet(
     client: &PromClient,
     job: &str,
     selectors: &[(String, String)],
+    min_uid: u32,
 ) -> Result<FleetSnapshot> {
     let m = build_matcher(job, selectors);
 
@@ -131,9 +133,15 @@ pub fn fetch_fleet(
     let load = client.query(&format!(r#"load_1{{{m}}}"#))?;
     let uptime = client.query(&format!(r#"host_uptime_seconds{{{m}}}"#))?;
     let gpu_total = client.query(&format!(r#"gpu_memory_total_bytes{{{m}}}"#))?;
-    let gpu_users = client.query(&format!(
-        r#"sum by (instance, index, user) (gpu_process_memory_used_bytes{{{m}}})"#
+    let mut gpu_users = client.query(&format!(
+        r#"sum by (instance, index, user, uid) (gpu_process_memory_used_bytes{{{m}}})"#
     ))?;
+    // Keep filtered users' memory as "other" so it isn't counted as free.
+    for s in &mut gpu_users {
+        if !uid_allowed(s.label("uid"), min_uid) {
+            s.labels.insert("user".into(), OTHER_USER.into());
+        }
+    }
 
     let mut hostname_by_instance = hostname_map(&host_info);
     merge_hostname_samples(&mut hostname_by_instance, &up);
@@ -149,7 +157,7 @@ pub fn fetch_fleet(
     let (gpus, users, max_gpu_total) =
         merge_gpus(&gpu_total, &gpu_users, &hostname_by_instance);
 
-    let charts = fetch_user_charts(client, &m).unwrap_or_default();
+    let charts = fetch_user_charts(client, &m, min_uid).unwrap_or_default();
 
     Ok(FleetSnapshot {
         hosts,
@@ -160,7 +168,14 @@ pub fn fetch_fleet(
     })
 }
 
-fn fetch_user_charts(client: &PromClient, matcher: &str) -> Result<UserCharts> {
+/// Whether a sample's `uid` label passes the `--min-uid` filter. Samples
+/// without a numeric uid are kept.
+fn uid_allowed(uid: Option<&str>, min_uid: u32) -> bool {
+    uid.and_then(|u| u.parse::<u32>().ok())
+        .is_none_or(|u| u >= min_uid)
+}
+
+fn fetch_user_charts(client: &PromClient, matcher: &str, min_uid: u32) -> Result<UserCharts> {
     let end = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
@@ -169,26 +184,26 @@ fn fetch_user_charts(client: &PromClient, matcher: &str) -> Result<UserCharts> {
 
     // Keep instance so the TUI can filter charts by selected hosts.
     let gpu_expr = format!(
-        r#"sum by (user, instance) (gpu_user_memory_used_bytes{{{matcher}}})"#
+        r#"sum by (user, uid, instance) (gpu_user_memory_used_bytes{{{matcher}}})"#
     );
     let cpu_expr = format!(
-        r#"sum by (user, instance) (user_cpu_percent{{{matcher}}})"#
+        r#"sum by (user, uid, instance) (user_cpu_percent{{{matcher}}})"#
     );
     let mem_expr = format!(
-        r#"sum by (user, instance) (user_memory_used_bytes{{{matcher}}})"#
+        r#"sum by (user, uid, instance) (user_memory_used_bytes{{{matcher}}})"#
     );
 
     let gpu_memory = client
         .query_range(&gpu_expr, start, end, CHART_STEP)
-        .map(|s| host_user_series(s, start))
+        .map(|s| host_user_series(s, start, min_uid))
         .unwrap_or_default();
     let cpu = client
         .query_range(&cpu_expr, start, end, CHART_STEP)
-        .map(|s| host_user_series(s, start))
+        .map(|s| host_user_series(s, start, min_uid))
         .unwrap_or_default();
     let memory = client
         .query_range(&mem_expr, start, end, CHART_STEP)
-        .map(|s| host_user_series(s, start))
+        .map(|s| host_user_series(s, start, min_uid))
         .unwrap_or_default();
 
     Ok(UserCharts {
@@ -199,8 +214,13 @@ fn fetch_user_charts(client: &PromClient, matcher: &str) -> Result<UserCharts> {
     })
 }
 
-fn host_user_series(raw: Vec<crate::prom::RangeSeries>, start: f64) -> Vec<UserSeries> {
+fn host_user_series(
+    raw: Vec<crate::prom::RangeSeries>,
+    start: f64,
+    min_uid: u32,
+) -> Vec<UserSeries> {
     raw.into_iter()
+        .filter(|s| uid_allowed(s.label("uid"), min_uid))
         .filter_map(|s| {
             let user = s.label("user")?.to_string();
             if user.is_empty() || user == "root" {
@@ -230,7 +250,7 @@ fn host_user_series(raw: Vec<crate::prom::RangeSeries>, start: f64) -> Vec<UserS
 }
 
 /// Aggregate per-instance series by user, optionally restricting to `instances`.
-/// Empty / None filter means all instances. Returns top [`CHART_TOP_N`] by last value.
+/// Empty / None filter means all instances. Sorted by last value, descending.
 pub fn aggregate_user_series(
     series: &[UserSeries],
     instances: Option<&std::collections::HashSet<String>>,
@@ -270,7 +290,6 @@ pub fn aggregate_user_series(
         .collect();
 
     out.sort_by(|a, b| b.last.partial_cmp(&a.last).unwrap_or(std::cmp::Ordering::Equal));
-    out.truncate(CHART_TOP_N);
     out
 }
 

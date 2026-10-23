@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use clap::Parser;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+    MouseEventKind,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -52,6 +55,10 @@ struct Args {
     )]
     selectors: Vec<String>,
 
+    /// Only show users with uid >= this value (hides system accounts)
+    #[arg(long = "min-uid", env = "FLEET_MIN_UID", default_value_t = 10000)]
+    min_uid: u32,
+
     /// Refresh interval in seconds
     #[arg(long, default_value_t = 5)]
     refresh: u64,
@@ -65,14 +72,14 @@ fn main() -> Result<()> {
 
     enable_raw_mode()?;
     let mut out = std::io::stdout();
-    execute!(out, EnterAlternateScreen)?;
+    execute!(out, EnterAlternateScreen, EnableMouseCapture)?;
     let backend = CrosstermBackend::new(out);
     let mut terminal = Terminal::new(backend)?;
 
     let run_result = run_loop(&mut terminal, &client, &mut app, &args, &selectors);
 
     disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    execute!(terminal.backend_mut(), DisableMouseCapture, LeaveAlternateScreen)?;
     run_result
 }
 
@@ -104,11 +111,11 @@ fn run_loop(
     let mut last_fetch = Instant::now()
         .checked_sub(refresh)
         .unwrap_or_else(Instant::now);
-    let mut visible = VisibleRows { hosts: 0, gpus: 0 };
+    let mut visible = VisibleRows::default();
 
     loop {
         if last_fetch.elapsed() >= refresh {
-            match fetch_fleet(client, &args.job, selectors) {
+            match fetch_fleet(client, &args.job, selectors, args.min_uid) {
                 Ok(snap) => app.apply_snapshot(snap),
                 Err(e) => app.set_error(e.to_string()),
             }
@@ -124,8 +131,20 @@ fn run_loop(
         if !event::poll(poll)? {
             continue;
         }
-        let Event::Key(key) = event::read()? else {
-            continue;
+        let key = match event::read()? {
+            Event::Key(key) => key,
+            Event::Mouse(m) => {
+                let delta = match m.kind {
+                    MouseEventKind::ScrollUp => -1,
+                    MouseEventKind::ScrollDown => 1,
+                    _ => continue,
+                };
+                if let Some(pane) = visible.pane_at(m.column, m.row) {
+                    app.scroll_pane(pane, delta, &visible);
+                }
+                continue;
+            }
+            _ => continue,
         };
         if key.kind != KeyEventKind::Press {
             continue;
@@ -134,7 +153,7 @@ fn run_loop(
             KeyCode::Char('q') => break,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
             KeyCode::Char('r') => {
-                match fetch_fleet(client, &args.job, selectors) {
+                match fetch_fleet(client, &args.job, selectors, args.min_uid) {
                     Ok(snap) => app.apply_snapshot(snap),
                     Err(e) => app.set_error(e.to_string()),
                 }

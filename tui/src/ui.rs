@@ -4,17 +4,18 @@ use std::collections::HashSet;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Local};
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::symbols;
 use ratatui::widgets::{
-    Axis, Block, Borders, Chart, Dataset, GraphType, Paragraph,
+    Axis, Block, Borders, Chart, Dataset, GraphType, Paragraph, Scrollbar,
+    ScrollbarOrientation, ScrollbarState,
 };
 use ratatui::Frame;
 
 use crate::format;
-use crate::model::{aggregate_user_series, FleetSnapshot, GpuBar, Host, UserSeries};
+use crate::model::{aggregate_user_series, FleetSnapshot, GpuBar, Host, UserSeries, OTHER_USER};
 
 const USER_PALETTE: [Color; 8] = [
     Color::Green,
@@ -28,6 +29,9 @@ const USER_PALETTE: [Color; 8] = [
 ];
 
 const FREE_COLOR: Color = Color::DarkGray;
+const OTHER_COLOR: Color = Color::Gray;
+/// CPU chart hides users whose latest usage is below this percentage.
+const CPU_MIN_PERCENT: f64 = 1.0;
 const BAR_FILL: char = '█';
 const BAR_EMPTY: char = '░';
 const PROGRESS_WIDTH: usize = 10;
@@ -49,6 +53,8 @@ pub struct App {
     /// Selected host `instance` labels. Empty means show all hosts.
     pub selected_hosts: HashSet<String>,
     pub gpu_scroll: usize,
+    /// Scroll offset of each user-chart legend, indexed by [`ChartKind::index`].
+    pub legend_scroll: [usize; 3],
     pub user_colors: HashMap<String, Color>,
 }
 
@@ -64,6 +70,7 @@ impl App {
             hosts_cursor: 0,
             selected_hosts: HashSet::new(),
             gpu_scroll: 0,
+            legend_scroll: [0; 3],
             user_colors: HashMap::new(),
         }
     }
@@ -88,7 +95,7 @@ impl App {
     }
 
     fn ensure_user_color(&mut self, user: &str) {
-        if self.user_colors.contains_key(user) {
+        if user == OTHER_USER || self.user_colors.contains_key(user) {
             return;
         }
         let idx = self.user_colors.len() % USER_PALETTE.len();
@@ -207,7 +214,11 @@ impl App {
             ChartKind::Cpu => snap.charts.cpu.as_slice(),
             ChartKind::Memory => snap.charts.memory.as_slice(),
         };
-        aggregate_user_series(raw, self.selected_instances())
+        let mut series = aggregate_user_series(raw, self.selected_instances());
+        if matches!(which, ChartKind::Cpu) {
+            series.retain(|s| s.last >= CPU_MIN_PERCENT);
+        }
+        series
     }
 
     pub fn scroll_up(&mut self, page: bool, hosts_visible: usize) {
@@ -232,6 +243,30 @@ impl App {
                 let n = self.filtered_gpus().len();
                 let max = n.saturating_sub(gpu_visible);
                 self.gpu_scroll = (self.gpu_scroll + step).min(max);
+            }
+        }
+    }
+
+    /// Mouse wheel over `pane`: scroll its viewport by `delta` rows without
+    /// changing focus. The hosts cursor is pulled along to stay in view.
+    pub fn scroll_pane(&mut self, pane: Pane, delta: isize, visible: &VisibleRows) {
+        match pane {
+            Pane::Hosts => {
+                let n = self.snapshot.as_ref().map(|s| s.hosts.len()).unwrap_or(0);
+                let max = n.saturating_sub(visible.hosts);
+                self.hosts_scroll = offset_by(self.hosts_scroll, delta, max);
+                let last = (self.hosts_scroll + visible.hosts.max(1) - 1).min(n.saturating_sub(1));
+                self.hosts_cursor = self.hosts_cursor.clamp(self.hosts_scroll, last);
+            }
+            Pane::Gpu => {
+                let max = self.filtered_gpus().len().saturating_sub(visible.gpus);
+                self.gpu_scroll = offset_by(self.gpu_scroll, delta, max);
+            }
+            Pane::Legend(kind) => {
+                let i = kind.index();
+                let n = self.filtered_chart_series(kind).len();
+                let max = n.saturating_sub(visible.legends[i].1);
+                self.legend_scroll[i] = offset_by(self.legend_scroll[i], delta, max);
             }
         }
     }
@@ -275,6 +310,9 @@ impl App {
     }
 
     pub fn color_for_user(&self, user: &str) -> Color {
+        if user == OTHER_USER {
+            return OTHER_COLOR;
+        }
         self.user_colors
             .get(user)
             .copied()
@@ -282,16 +320,60 @@ impl App {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChartKind {
     GpuMemory,
     Cpu,
     Memory,
 }
 
+impl ChartKind {
+    pub const fn index(self) -> usize {
+        match self {
+            ChartKind::GpuMemory => 0,
+            ChartKind::Cpu => 1,
+            ChartKind::Memory => 2,
+        }
+    }
+}
+
+/// A region that scrolls with the mouse wheel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pane {
+    Hosts,
+    Gpu,
+    Legend(ChartKind),
+}
+
+fn offset_by(pos: usize, delta: isize, max: usize) -> usize {
+    pos.saturating_add_signed(delta).min(max)
+}
+
+#[derive(Default)]
 pub struct VisibleRows {
     pub hosts: usize,
     pub gpus: usize,
+    pub hosts_area: Rect,
+    pub gpu_area: Rect,
+    /// Area and visible row count of each user-chart legend.
+    pub legends: [(Rect, usize); 3],
+}
+
+impl VisibleRows {
+    /// Which scrollable pane, if any, covers the terminal cell `(col, row)`.
+    pub fn pane_at(&self, col: u16, row: u16) -> Option<Pane> {
+        let pos = Position::new(col, row);
+        if self.hosts_area.contains(pos) {
+            return Some(Pane::Hosts);
+        }
+        if self.gpu_area.contains(pos) {
+            return Some(Pane::Gpu);
+        }
+        [ChartKind::GpuMemory, ChartKind::Cpu, ChartKind::Memory]
+            .into_iter()
+            .find(|k| self.legends[k.index()].0.contains(pos))
+            .map(Pane::Legend)
+    }
 }
 
 pub fn draw(frame: &mut Frame, app: &App) -> VisibleRows {
@@ -330,12 +412,15 @@ pub fn draw(frame: &mut Frame, app: &App) -> VisibleRows {
 
     let hosts_visible = draw_hosts(frame, left[0], app);
     let gpus_visible = draw_gpu_section(frame, left[1], app);
-    draw_user_charts(frame, cols[1], app);
+    let legends = draw_user_charts(frame, cols[1], app);
     draw_status(frame, chunks[2], app);
 
     VisibleRows {
         hosts: hosts_visible,
         gpus: gpus_visible,
+        hosts_area: left[0],
+        gpu_area: left[1],
+        legends,
     }
 }
 
@@ -406,7 +491,15 @@ fn draw_hosts(frame: &mut Frame, area: Rect, app: &App) -> usize {
         return 0;
     }
 
-    let (cpu_w, mem_w) = host_col_widths(inner.width);
+    let row_budget = inner.height.saturating_sub(1) as usize;
+    let hosts = app
+        .snapshot
+        .as_ref()
+        .map(|s| s.hosts.as_slice())
+        .unwrap_or(&[]);
+    let (content, track) = split_scrollbar(inner, hosts.len() > row_budget);
+
+    let (cpu_w, mem_w) = host_col_widths(content.width);
 
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::from(vec![
@@ -436,13 +529,6 @@ fn draw_hosts(frame: &mut Frame, area: Rect, app: &App) -> usize {
         ),
     ]));
 
-    let row_budget = inner.height.saturating_sub(1) as usize;
-    let hosts = app
-        .snapshot
-        .as_ref()
-        .map(|s| s.hosts.as_slice())
-        .unwrap_or(&[]);
-
     if hosts.is_empty() {
         lines.push(Line::from(Span::styled(
             "  (no hosts)",
@@ -458,7 +544,12 @@ fn draw_hosts(frame: &mut Frame, area: Rect, app: &App) -> usize {
         }
     }
 
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines), content);
+    if let Some(track) = track {
+        // Skip the header row so the track spans only the host rows.
+        let track = Rect { y: track.y + 1, height: row_budget as u16, ..track };
+        draw_vscroll(frame, track, hosts.len(), row_budget, app.hosts_scroll);
+    }
     row_budget
 }
 
@@ -596,8 +687,13 @@ fn draw_gpu_section(frame: &mut Frame, area: Rect, app: &App) -> usize {
         ])
         .split(inner);
 
-    let gpus_visible = draw_gpu_chart(frame, parts[0], app);
-    draw_x_axis(frame, parts[1], app, parts[0]);
+    let gpu_n = app.filtered_gpus().len();
+    let (chart, track) = split_scrollbar(parts[0], gpu_n > parts[0].height as usize);
+    let gpus_visible = draw_gpu_chart(frame, chart, app);
+    if let Some(track) = track {
+        draw_vscroll(frame, track, gpu_n, gpus_visible, app.gpu_scroll);
+    }
+    draw_x_axis(frame, parts[1], app, chart);
     draw_legend(frame, parts[2], app);
     gpus_visible
 }
@@ -698,6 +794,34 @@ fn gpu_line(
     Line::from(spans)
 }
 
+/// Reserves the rightmost column of `area` for a scrollbar when `overflow`.
+fn split_scrollbar(area: Rect, overflow: bool) -> (Rect, Option<Rect>) {
+    if !overflow || area.width < 2 {
+        return (area, None);
+    }
+    let content = Rect { width: area.width - 1, ..area };
+    let track = Rect { x: area.right() - 1, width: 1, ..area };
+    (content, Some(track))
+}
+
+/// Draws a vertical scrollbar in `track` when `total` rows exceed `visible`.
+fn draw_vscroll(frame: &mut Frame, track: Rect, total: usize, visible: usize, offset: usize) {
+    if visible == 0 || total <= visible || track.height == 0 {
+        return;
+    }
+    let mut state = ScrollbarState::new(total - visible + 1)
+        .viewport_content_length(visible)
+        .position(offset);
+    let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+        .begin_symbol(None)
+        .end_symbol(None)
+        .track_symbol(Some("▕"))
+        .track_style(Style::default().fg(Color::DarkGray))
+        .thumb_symbol("▐")
+        .thumb_style(Style::default().fg(Color::DarkGray));
+    frame.render_stateful_widget(bar, track, &mut state);
+}
+
 fn draw_x_axis(frame: &mut Frame, area: Rect, app: &App, chart_area: Rect) {
     let max_total = app.filtered_max_gpu_total();
     if max_total <= 0.0 {
@@ -742,22 +866,7 @@ fn draw_x_axis(frame: &mut Frame, area: Rect, app: &App, chart_area: Rect) {
 }
 
 fn legend_height(app: &App, width: u16) -> u16 {
-    let items = legend_items(app);
-    if items.is_empty() {
-        return 1;
-    }
-    // Rough wrap estimate.
-    let mut rows = 1u16;
-    let mut used = 0usize;
-    for (name, _) in &items {
-        let need = name.len() + 4; // " ■ name"
-        if used + need > width as usize && used > 0 {
-            rows += 1;
-            used = 0;
-        }
-        used += need;
-    }
-    rows.max(1)
+    legend_lines(app, width).len().max(1) as u16
 }
 
 fn legend_items(app: &App) -> Vec<(String, Color)> {
@@ -770,16 +879,36 @@ fn legend_items(app: &App) -> Vec<(String, Color)> {
 }
 
 fn draw_legend(frame: &mut Frame, area: Rect, app: &App) {
-    let items = legend_items(app);
+    frame.render_widget(Paragraph::new(legend_lines(app, area.width)), area);
+}
+
+/// Packs legend items into lines no wider than `width`, wrapping between
+/// items so a single entry is never split.
+fn legend_lines(app: &App, width: u16) -> Vec<Line<'static>> {
+    let width = width as usize;
+    let mut lines: Vec<Line> = Vec::new();
     let mut spans: Vec<Span> = Vec::new();
-    for (i, (name, color)) in items.iter().enumerate() {
-        if i > 0 {
-            spans.push(Span::raw("  "));
+    let mut used = 0usize;
+    for (name, color) in legend_items(app) {
+        let swatch = Span::styled("■ ", Style::default().fg(color));
+        let label = Span::raw(name);
+        let need = swatch.width() + label.width();
+        if used > 0 && used + 2 + need > width {
+            lines.push(Line::from(std::mem::take(&mut spans)));
+            used = 0;
         }
-        spans.push(Span::styled("■ ", Style::default().fg(*color)));
-        spans.push(Span::raw(name.clone()));
+        if used > 0 {
+            spans.push(Span::raw("  "));
+            used += 2;
+        }
+        spans.push(swatch);
+        spans.push(label);
+        used += need;
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    if !spans.is_empty() {
+        lines.push(Line::from(spans));
+    }
+    lines
 }
 
 fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
@@ -804,7 +933,8 @@ enum SeriesFmt {
     CpuPercent,
 }
 
-fn draw_user_charts(frame: &mut Frame, area: Rect, app: &App) {
+/// Returns each legend's area and visible row count, indexed by [`ChartKind::index`].
+fn draw_user_charts(frame: &mut Frame, area: Rect, app: &App) -> [(Rect, usize); 3] {
     let panels = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -819,48 +949,29 @@ fn draw_user_charts(frame: &mut Frame, area: Rect, app: &App) {
         .as_ref()
         .map(|s| s.charts.range_secs)
         .unwrap_or(3600.0);
-    let gpu = app.filtered_chart_series(ChartKind::GpuMemory);
-    let cpu = app.filtered_chart_series(ChartKind::Cpu);
-    let mem = app.filtered_chart_series(ChartKind::Memory);
 
-    draw_series_panel(
-        frame,
-        panels[0],
-        " GPU memory used ",
-        &gpu,
-        range,
-        app,
-        SeriesFmt::Bytes,
-    );
-    draw_series_panel(
-        frame,
-        panels[1],
-        " CPU ",
-        &cpu,
-        range,
-        app,
-        SeriesFmt::CpuPercent,
-    );
-    draw_series_panel(
-        frame,
-        panels[2],
-        " Memory ",
-        &mem,
-        range,
-        app,
-        SeriesFmt::Bytes,
-    );
+    let kinds = [ChartKind::GpuMemory, ChartKind::Cpu, ChartKind::Memory];
+    let mut legends = [(Rect::default(), 0); 3];
+    for (panel, kind) in panels.iter().zip(kinds) {
+        let series = app.filtered_chart_series(kind);
+        legends[kind.index()] = draw_series_panel(frame, *panel, kind, &series, range, app);
+    }
+    legends
 }
 
 fn draw_series_panel(
     frame: &mut Frame,
     area: Rect,
-    title: &str,
+    kind: ChartKind,
     series: &[UserSeries],
     range_secs: f64,
     app: &App,
-    fmt: SeriesFmt,
-) {
+) -> (Rect, usize) {
+    let (title, fmt) = match kind {
+        ChartKind::GpuMemory => (" GPU memory used ", SeriesFmt::Bytes),
+        ChartKind::Cpu => (" CPU ", SeriesFmt::CpuPercent),
+        ChartKind::Memory => (" Memory ", SeriesFmt::Bytes),
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::DarkGray))
@@ -869,7 +980,7 @@ fn draw_series_panel(
     frame.render_widget(block, area);
 
     if inner.width < 10 || inner.height < 3 {
-        return;
+        return (Rect::default(), 0);
     }
 
     let parts = Layout::default()
@@ -882,7 +993,15 @@ fn draw_series_panel(
         .split(inner);
 
     draw_series_chart(frame, parts[0], series, range_secs, app, fmt);
-    draw_series_legend(frame, parts[2], series, app, fmt);
+    let visible = draw_series_legend(
+        frame,
+        parts[2],
+        series,
+        app.legend_scroll[kind.index()],
+        app,
+        fmt,
+    );
+    (parts[2], visible)
 }
 
 fn draw_series_chart(
@@ -965,13 +1084,19 @@ fn draw_series_chart(
     frame.render_widget(chart, area);
 }
 
+/// Draws the legend from row `scroll`; returns how many series rows fit.
 fn draw_series_legend(
     frame: &mut Frame,
     area: Rect,
     series: &[UserSeries],
+    scroll: usize,
     app: &App,
     fmt: SeriesFmt,
-) {
+) -> usize {
+    let visible = area.height.saturating_sub(1) as usize;
+    let scroll = scroll.min(series.len().saturating_sub(visible));
+    let (content, track) = split_scrollbar(area, series.len() > visible);
+
     let mut lines = vec![Line::from(vec![
         Span::styled(
             format!("{:<12}", "Name"),
@@ -987,7 +1112,7 @@ fn draw_series_legend(
         ),
     ])];
 
-    for s in series {
+    for s in series.iter().skip(scroll).take(visible) {
         let last = match fmt {
             SeriesFmt::Bytes => format::bytes(s.last),
             SeriesFmt::CpuPercent => format::cpu_percent(s.last),
@@ -1003,7 +1128,12 @@ fn draw_series_legend(
         ]));
     }
 
-    frame.render_widget(Paragraph::new(lines), area);
+    frame.render_widget(Paragraph::new(lines), content);
+    if let Some(track) = track {
+        let track = Rect { y: track.y + 1, height: visible as u16, ..track };
+        draw_vscroll(frame, track, series.len(), visible, scroll);
+    }
+    visible
 }
 
 fn truncate(s: &str, max: usize) -> String {

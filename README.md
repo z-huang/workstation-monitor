@@ -141,6 +141,7 @@ These become PromQL matchers on every query, e.g. `up{job="workstation",machine_
 | `--prometheus-url` / `PROMETHEUS_URL` | `http://localhost:9090` | Prometheus base URL |
 | `--job` | `workstation` | Scrape job name (must match Prometheus) |
 | `--selector` / `FLEET_SELECTORS` | _(none)_ | Extra `KEY=VALUE` label matchers (repeatable / comma-separated). Overrides compile-time `FLEET_DEFAULT_SELECTORS` |
+| `--min-uid` / `FLEET_MIN_UID` | `10000` | Only show users with uid >= this value (GPU bars, legends and user charts) |
 | `--refresh` | `5` | Refresh interval in seconds |
 
 Keys: `Tab` focus Hosts/GPU · `↑`/`↓` or `j`/`k` move/scroll · `Space`/`Enter` select host · `a` select all / clear (Hosts focus) · `r` refresh · `q` quit
