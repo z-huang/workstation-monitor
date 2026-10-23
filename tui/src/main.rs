@@ -11,7 +11,7 @@ use anyhow::Result;
 use clap::Parser;
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
-    MouseEventKind,
+    MouseButton, MouseEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -20,9 +20,9 @@ use crossterm::terminal::{
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
-use model::{fetch_fleet, parse_selectors};
+use model::{fetch_fleet, fetch_host_detail, parse_selectors};
 use prom::PromClient;
-use ui::{draw, App, Focus, VisibleRows};
+use ui::{draw, App, Focus, View, VisibleRows};
 
 /// Compile-time default selectors (`KEY=VALUE,...`), set via:
 /// `FLEET_DEFAULT_SELECTORS=machine_type=workstation cargo build --release`
@@ -115,11 +115,10 @@ fn run_loop(
 
     loop {
         if last_fetch.elapsed() >= refresh {
-            match fetch_fleet(client, &args.job, selectors, args.min_uid) {
-                Ok(snap) => app.apply_snapshot(snap),
-                Err(e) => app.set_error(e.to_string()),
-            }
+            refresh_all(client, app, args, selectors);
             last_fetch = Instant::now();
+        } else if app.detail_stale() {
+            refresh_detail(client, app, args, selectors);
         }
 
         terminal.draw(|f| {
@@ -134,6 +133,12 @@ fn run_loop(
         let key = match event::read()? {
             Event::Key(key) => key,
             Event::Mouse(m) => {
+                if m.kind == MouseEventKind::Down(MouseButton::Left) {
+                    if app.view == View::Fleet {
+                        app.click(m.column, m.row, &visible);
+                    }
+                    continue;
+                }
                 let delta = match m.kind {
                     MouseEventKind::ScrollUp => -1,
                     MouseEventKind::ScrollDown => 1,
@@ -153,14 +158,24 @@ fn run_loop(
             KeyCode::Char('q') => break,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
             KeyCode::Char('r') => {
-                match fetch_fleet(client, &args.job, selectors, args.min_uid) {
-                    Ok(snap) => app.apply_snapshot(snap),
-                    Err(e) => app.set_error(e.to_string()),
-                }
+                refresh_all(client, app, args, selectors);
                 last_fetch = Instant::now();
             }
+            _ if matches!(app.view, View::Host(_)) => match key.code {
+                KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h') => {
+                    app.close_host_detail();
+                }
+                KeyCode::Up | KeyCode::Char('k') => app.step_host_detail(-1, visible.hosts),
+                KeyCode::Down | KeyCode::Char('j') => app.step_host_detail(1, visible.hosts),
+                _ => {}
+            },
             KeyCode::Tab => app.toggle_focus(),
-            KeyCode::Char(' ') | KeyCode::Enter => {
+            KeyCode::Enter => {
+                if app.focus == Focus::Hosts {
+                    app.open_host_detail();
+                }
+            }
+            KeyCode::Char(' ') => {
                 if app.focus == Focus::Hosts {
                     app.toggle_host_selection();
                 }
@@ -182,4 +197,27 @@ fn run_loop(
         }
     }
     Ok(())
+}
+
+fn refresh_all(client: &PromClient, app: &mut App, args: &Args, selectors: &[(String, String)]) {
+    match fetch_fleet(client, &args.job, selectors, args.min_uid) {
+        Ok(snap) => app.apply_snapshot(snap),
+        Err(e) => app.set_error(e.to_string()),
+    }
+    refresh_detail(client, app, args, selectors);
+}
+
+/// Fetch history for the open detail page, if any.
+fn refresh_detail(client: &PromClient, app: &mut App, args: &Args, selectors: &[(String, String)]) {
+    let Some(instance) = app.detail_instance().map(str::to_string) else {
+        return;
+    };
+    match fetch_host_detail(client, &args.job, selectors, &instance) {
+        Ok(detail) => app.apply_detail(detail),
+        Err(e) => {
+            // Store an empty detail so a failing host isn't refetched every tick.
+            app.detail = Some(model::HostDetail { instance, ..Default::default() });
+            app.set_error(e.to_string());
+        }
+    }
 }

@@ -89,6 +89,10 @@ pub fn cpu_percent(v: f64) -> String {
     format!("{:.0}%", v.max(0.0))
 }
 
+pub fn rate(bytes_per_sec: f64) -> String {
+    format!("{}/s", bytes(bytes_per_sec))
+}
+
 pub fn load(v: f64) -> String {
     format!("{v:.2}")
 }

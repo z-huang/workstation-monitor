@@ -15,7 +15,9 @@ use ratatui::widgets::{
 use ratatui::Frame;
 
 use crate::format;
-use crate::model::{aggregate_user_series, FleetSnapshot, GpuBar, Host, UserSeries, OTHER_USER};
+use crate::model::{
+    aggregate_user_series, FleetSnapshot, GpuBar, Host, HostDetail, UserSeries, OTHER_USER,
+};
 
 const USER_PALETTE: [Color; 8] = [
     Color::Green,
@@ -43,6 +45,13 @@ pub enum Focus {
     Gpu,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum View {
+    Fleet,
+    /// Detail page for the host with this `instance` label.
+    Host(String),
+}
+
 pub struct App {
     pub refresh_secs: u64,
     pub snapshot: Option<FleetSnapshot>,
@@ -57,6 +66,9 @@ pub struct App {
     /// Scroll offset of each user-chart legend, indexed by [`ChartKind::index`].
     pub legend_scroll: [usize; 3],
     pub user_colors: HashMap<String, Color>,
+    pub view: View,
+    /// History for the detail page; may lag `view` until the next fetch.
+    pub detail: Option<HostDetail>,
 }
 
 impl App {
@@ -73,6 +85,8 @@ impl App {
             gpu_scroll: 0,
             legend_scroll: [0; 3],
             user_colors: HashMap::new(),
+            view: View::Fleet,
+            detail: None,
         }
     }
 
@@ -102,6 +116,43 @@ impl App {
         let idx = self.user_colors.len() % USER_PALETTE.len();
         self.user_colors
             .insert(user.to_string(), USER_PALETTE[idx]);
+    }
+
+    pub fn apply_detail(&mut self, detail: HostDetail) {
+        self.detail = Some(detail);
+        self.error = None;
+    }
+
+    /// Instance shown on the detail page, if it is open.
+    pub fn detail_instance(&self) -> Option<&str> {
+        match &self.view {
+            View::Host(inst) => Some(inst),
+            View::Fleet => None,
+        }
+    }
+
+    /// Detail page is open but its data belongs to another host (or none yet).
+    pub fn detail_stale(&self) -> bool {
+        self.detail_instance()
+            .is_some_and(|inst| self.detail.as_ref().is_none_or(|d| d.instance != inst))
+    }
+
+    /// Open the detail page for the host under the cursor.
+    pub fn open_host_detail(&mut self) {
+        let Some(host) = self.snapshot.as_ref().and_then(|s| s.hosts.get(self.hosts_cursor)) else {
+            return;
+        };
+        self.view = View::Host(host.instance.clone());
+    }
+
+    pub fn close_host_detail(&mut self) {
+        self.view = View::Fleet;
+    }
+
+    /// Move the detail page to the previous / next host in the hosts table.
+    pub fn step_host_detail(&mut self, delta: isize, hosts_visible: usize) {
+        self.move_hosts_cursor(delta, hosts_visible);
+        self.open_host_detail();
     }
 
     pub fn set_error(&mut self, err: impl Into<String>) {
@@ -272,6 +323,27 @@ impl App {
         }
     }
 
+    /// Left click: focus the pane under the cursor; on a host row, also move
+    /// the hosts cursor there.
+    pub fn click(&mut self, col: u16, row: u16, visible: &VisibleRows) {
+        match visible.pane_at(col, row) {
+            Some(Pane::Hosts) => {
+                self.focus = Focus::Hosts;
+                // Rows below the top border and the column header.
+                let first = visible.hosts_area.y + 2;
+                let n = self.snapshot.as_ref().map(|s| s.hosts.len()).unwrap_or(0);
+                if row >= first && ((row - first) as usize) < visible.hosts {
+                    let idx = self.hosts_scroll + (row - first) as usize;
+                    if idx < n {
+                        self.hosts_cursor = idx;
+                    }
+                }
+            }
+            Some(Pane::Gpu) => self.focus = Focus::Gpu,
+            _ => {}
+        }
+    }
+
     fn move_hosts_cursor(&mut self, delta: isize, visible: usize) {
         let n = self.snapshot.as_ref().map(|s| s.hosts.len()).unwrap_or(0);
         if n == 0 {
@@ -378,6 +450,10 @@ impl VisibleRows {
 }
 
 pub fn draw(frame: &mut Frame, app: &App) -> VisibleRows {
+    if let View::Host(instance) = &app.view {
+        draw_host_page(frame, app, instance);
+        return VisibleRows::default();
+    }
     let area = frame.area();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -388,7 +464,7 @@ pub fn draw(frame: &mut Frame, app: &App) -> VisibleRows {
         ])
         .split(area);
 
-    draw_header(frame, chunks[0], app);
+    draw_header(frame, chunks[0], app, " Workstation Monitor ");
 
     let body = chunks[1];
     let cols = Layout::default()
@@ -425,8 +501,7 @@ pub fn draw(frame: &mut Frame, app: &App) -> VisibleRows {
     }
 }
 
-fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
-    let title = " Workstation Monitor ";
+fn draw_header(frame: &mut Frame, area: Rect, app: &App, title: &str) {
     let refresh = match app.last_refresh {
         Some(t) => format!(
             "refreshed {} / {}s",
@@ -436,11 +511,11 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         None => "connecting…".to_string(),
     };
     // trailing space after refresh
-    let used = (title.len() + refresh.len() + 1) as u16;
+    let used = (Span::raw(title).width() + Span::raw(&refresh).width() + 1) as u16;
     let pad = area.width.saturating_sub(used) as usize;
     let line = Line::from(vec![
         Span::styled(
-            title,
+            title.to_string(),
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
@@ -971,7 +1046,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
         ))
     } else if app.focus == Focus::Hosts {
         Line::from(Span::raw(
-            " Tab focus  ↑↓ move  Space select  a all  r refresh  q quit ",
+            " Tab focus  ↑↓ move  Space select  Enter details  a all  r refresh  q quit ",
         ))
     } else {
         Line::from(Span::raw(" Tab focus  ↑↓ scroll  r refresh  q quit "))
@@ -1186,6 +1261,237 @@ fn draw_series_legend(
         draw_vscroll(frame, track, series.len(), visible, scroll);
     }
     visible
+}
+
+const NET_RX_COLOR: Color = Color::Green;
+const NET_TX_COLOR: Color = Color::Cyan;
+const LOAD_REF_COLOR: Color = Color::DarkGray;
+/// Chart titles set their own fg so they stand out from the dim border.
+const TITLE_NAME_STYLE: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+
+/// Full-screen history of one host: CPU, load, memory, swap and network.
+fn draw_host_page(frame: &mut Frame, app: &App, instance: &str) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(6),
+            Constraint::Length(1),
+        ])
+        .split(frame.area());
+
+    let hostname = app
+        .snapshot
+        .as_ref()
+        .and_then(|s| s.hosts.iter().find(|h| h.instance == instance))
+        .map_or(instance, |h| h.hostname.as_str());
+    draw_header(frame, chunks[0], app, &format!(" Workstation Monitor › {hostname} "));
+    draw_host_status(frame, chunks[2], app);
+
+    let detail = match &app.detail {
+        Some(d) if d.instance == instance => d,
+        _ => {
+            frame.render_widget(
+                Paragraph::new(Span::styled("  loading…", Style::default().fg(Color::DarkGray))),
+                chunks[1],
+            );
+            return;
+        }
+    };
+
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Ratio(1, 3),
+            Constraint::Ratio(1, 3),
+            Constraint::Ratio(1, 3),
+        ])
+        .split(chunks[1]);
+    let halves = |r: Rect| {
+        Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .split(r)
+    };
+    let top = halves(rows[0]);
+    let mid = halves(rows[1]);
+    let range = detail.range_secs;
+
+    let cpu_last = last_value(&detail.cpu_percent);
+    draw_metric_chart(
+        frame,
+        top[0],
+        titled("CPU", cpu_last.map(format::percent_int)),
+        &[(Color::Green, &detail.cpu_percent)],
+        range,
+        100.0,
+        |v| format!("{v:.0}%"),
+    );
+
+    let load_last = last_value(&detail.load_1);
+    let load_value = load_last.map(|l| match detail.cpu_count {
+        Some(n) => format!("{} / {n:.0} cores", format::load(l)),
+        None => format::load(l),
+    });
+    let load_ref: Vec<(f64, f64)> = detail
+        .cpu_count
+        .map(|n| vec![(0.0, n), (range, n)])
+        .unwrap_or_default();
+    let load_max = series_max(&detail.load_1).max(detail.cpu_count.unwrap_or(0.0));
+    draw_metric_chart(
+        frame,
+        top[1],
+        titled("Load 1m", load_value),
+        &[(LOAD_REF_COLOR, &load_ref), (Color::Yellow, &detail.load_1)],
+        range,
+        format::nice_ceil(load_max * 1.05),
+        |v| format!("{v:.0}"),
+    );
+
+    draw_capacity_chart(frame, mid[0], "Memory", &detail.mem_used, detail.mem_total, Color::Magenta, range);
+    draw_capacity_chart(frame, mid[1], "Swap", &detail.swap_used, detail.swap_total, Color::Red, range);
+
+    let mut net_title = vec![Span::styled(" Network ", TITLE_NAME_STYLE)];
+    for (arrow, color, points) in [
+        ("↓ rx", NET_RX_COLOR, &detail.net_rx),
+        ("↑ tx", NET_TX_COLOR, &detail.net_tx),
+    ] {
+        let v = last_value(points).map_or_else(|| "-".into(), format::rate);
+        net_title.push(Span::styled(
+            format!(" {arrow} {v} "),
+            Style::new().fg(color).add_modifier(Modifier::BOLD),
+        ));
+    }
+    let net_max = series_max(&detail.net_rx).max(series_max(&detail.net_tx));
+    draw_metric_chart(
+        frame,
+        rows[2],
+        Line::from(net_title),
+        &[(NET_RX_COLOR, &detail.net_rx), (NET_TX_COLOR, &detail.net_tx)],
+        range,
+        format::nice_bytes_ceil(net_max * 1.05).max(1024.0),
+        |v| format!("{}/s", format::bytes_axis(v)),
+    );
+}
+
+/// Used-bytes chart scaled to the host's total, e.g. memory or swap.
+fn draw_capacity_chart(
+    frame: &mut Frame,
+    area: Rect,
+    name: &str,
+    used: &[(f64, f64)],
+    total: Option<f64>,
+    color: Color,
+    range_secs: f64,
+) {
+    let value = match (last_value(used), total) {
+        (_, Some(t)) if t <= 0.0 => Some("none".to_string()),
+        (Some(u), Some(t)) => Some(format!(
+            "{} / {} ({})",
+            format::bytes(u),
+            format::bytes(t),
+            format::percent_int(u / t * 100.0)
+        )),
+        (Some(u), None) => Some(format::bytes(u)),
+        (None, _) => None,
+    };
+    let y_max = total
+        .filter(|t| *t > 0.0)
+        .unwrap_or_else(|| format::nice_bytes_ceil(series_max(used) * 1.05))
+        .max(1.0);
+    draw_metric_chart(
+        frame,
+        area,
+        titled(name, value),
+        &[(color, used)],
+        range_secs,
+        y_max,
+        format::bytes_axis,
+    );
+}
+
+fn titled(name: &str, value: Option<String>) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(format!(" {name} "), TITLE_NAME_STYLE),
+        Span::styled(
+            format!("{} ", value.unwrap_or_else(|| "-".into())),
+            Style::new().fg(Color::White).add_modifier(Modifier::BOLD),
+        ),
+    ])
+}
+
+fn last_value(points: &[(f64, f64)]) -> Option<f64> {
+    points.last().map(|(_, v)| *v)
+}
+
+fn series_max(points: &[(f64, f64)]) -> f64 {
+    points.iter().map(|(_, v)| *v).fold(0.0, f64::max)
+}
+
+/// Bordered line chart over the last `range_secs`, y from 0 to `y_max`.
+fn draw_metric_chart(
+    frame: &mut Frame,
+    area: Rect,
+    title: Line<'static>,
+    lines: &[(Color, &[(f64, f64)])],
+    range_secs: f64,
+    y_max: f64,
+    y_label: impl Fn(f64) -> String,
+) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::DarkGray))
+        .title(title);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if lines.iter().all(|(_, p)| p.is_empty()) {
+        frame.render_widget(
+            Paragraph::new(Span::styled("no data", Style::default().fg(Color::DarkGray))),
+            inner,
+        );
+        return;
+    }
+
+    let datasets: Vec<Dataset> = lines
+        .iter()
+        .map(|(color, points)| {
+            Dataset::default()
+                .marker(symbols::Marker::Braille)
+                .graph_type(GraphType::Line)
+                .style(Style::default().fg(*color))
+                .data(points)
+        })
+        .collect();
+    let axis_style = Style::default().fg(Color::DarkGray);
+    let chart = Chart::new(datasets)
+        .x_axis(
+            Axis::default()
+                .title("min")
+                .bounds([0.0, range_secs.max(1.0)])
+                .labels(["60", "30", "0"])
+                .style(axis_style),
+        )
+        .y_axis(
+            Axis::default()
+                .bounds([0.0, y_max])
+                .labels([y_label(0.0), y_label(y_max / 2.0), y_label(y_max)])
+                .labels_alignment(Alignment::Right)
+                .style(axis_style),
+        );
+    frame.render_widget(chart, inner);
+}
+
+fn draw_host_status(frame: &mut Frame, area: Rect, app: &App) {
+    let line = if let Some(err) = &app.error {
+        Line::from(Span::styled(
+            format!(" error: {err}   r retry  Esc back  q quit "),
+            Style::default().fg(Color::Red),
+        ))
+    } else {
+        Line::from(Span::raw(" Esc back  ↑↓ prev/next host  r refresh  q quit "))
+    };
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 fn truncate(s: &str, max: usize) -> String {

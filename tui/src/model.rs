@@ -217,6 +217,77 @@ fn fetch_user_charts(client: &PromClient, matcher: &str, min_uid: u32) -> Result
     })
 }
 
+/// Host-level history for the detail page. Points use the same x convention
+/// as [`UserSeries`]: seconds since the window start.
+#[derive(Debug, Clone, Default)]
+pub struct HostDetail {
+    pub instance: String,
+    pub cpu_percent: Vec<(f64, f64)>,
+    pub load_1: Vec<(f64, f64)>,
+    pub cpu_count: Option<f64>,
+    pub mem_used: Vec<(f64, f64)>,
+    pub mem_total: Option<f64>,
+    pub swap_used: Vec<(f64, f64)>,
+    pub swap_total: Option<f64>,
+    /// Bytes/s summed over physical NICs.
+    pub net_rx: Vec<(f64, f64)>,
+    pub net_tx: Vec<(f64, f64)>,
+    pub range_secs: f64,
+}
+
+/// Physical NIC names. Bridges, VLANs, tunnels and veths carry traffic that is
+/// already counted on one of these, so summing them would double count.
+const PHYSICAL_IFACES: &str = "(en|eth|wl|ib).*";
+
+pub fn fetch_host_detail(
+    client: &PromClient,
+    job: &str,
+    selectors: &[(String, String)],
+    instance: &str,
+) -> Result<HostDetail> {
+    let m = format!(
+        r#"{},instance="{}""#,
+        build_matcher(job, selectors),
+        escape_label(instance)
+    );
+    let end = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    let start = end - CHART_RANGE_SECS;
+    let range = |expr: String| -> Result<Vec<(f64, f64)>> {
+        let series = client.query_range(&expr, start, end, CHART_STEP)?;
+        Ok(series
+            .into_iter()
+            .next()
+            .map(|s| {
+                s.points
+                    .into_iter()
+                    .map(|(ts, v)| ((ts - start).max(0.0), v))
+                    .collect()
+            })
+            .unwrap_or_default())
+    };
+    let latest = |expr: String| -> Result<Option<f64>> {
+        Ok(client.query(&expr)?.first().map(|s| s.value))
+    };
+    let net = format!(r#"{m},interface=~"{PHYSICAL_IFACES}""#);
+
+    Ok(HostDetail {
+        instance: instance.to_string(),
+        cpu_percent: range(format!("avg(cpu_usage_percent{{{m}}})"))?,
+        load_1: range(format!("max(load_1{{{m}}})"))?,
+        cpu_count: latest(format!("max(cpu_count{{{m}}})"))?,
+        mem_used: range(format!("max(memory_used_bytes{{{m}}})"))?,
+        mem_total: latest(format!("max(memory_total_bytes{{{m}}})"))?,
+        swap_used: range(format!("max(swap_used_bytes{{{m}}})"))?,
+        swap_total: latest(format!("max(swap_total_bytes{{{m}}})"))?,
+        net_rx: range(format!("sum(rate(network_receive_bytes_total{{{net}}}[2m]))"))?,
+        net_tx: range(format!("sum(rate(network_transmit_bytes_total{{{net}}}[2m]))"))?,
+        range_secs: CHART_RANGE_SECS,
+    })
+}
+
 fn host_user_series(
     raw: Vec<crate::prom::RangeSeries>,
     start: f64,
