@@ -14,6 +14,7 @@ pub struct Host {
     pub cpu_percent: Option<f64>,
     pub mem_percent: Option<f64>,
     pub load_1: Option<f64>,
+    pub cpu_count: Option<f64>,
     pub uptime_seconds: Option<f64>,
 }
 
@@ -131,6 +132,7 @@ pub fn fetch_fleet(
     ))?;
     let mem = client.query(&format!(r#"memory_used_percent{{{m}}}"#))?;
     let load = client.query(&format!(r#"load_1{{{m}}}"#))?;
+    let cpu_count = client.query(&format!(r#"cpu_count{{{m}}}"#))?;
     let uptime = client.query(&format!(r#"host_uptime_seconds{{{m}}}"#))?;
     let gpu_total = client.query(&format!(r#"gpu_memory_total_bytes{{{m}}}"#))?;
     let mut gpu_users = client.query(&format!(
@@ -152,6 +154,7 @@ pub fn fetch_fleet(
         &by_instance(&cpu),
         &by_instance(&mem),
         &by_instance(&load),
+        &by_instance(&cpu_count),
         &by_instance(&uptime),
     );
     let (gpus, users, max_gpu_total) =
@@ -366,6 +369,7 @@ fn merge_hosts(
     cpu: &HashMap<String, f64>,
     mem: &HashMap<String, f64>,
     load: &HashMap<String, f64>,
+    cpu_count: &HashMap<String, f64>,
     uptime: &HashMap<String, f64>,
 ) -> Vec<Host> {
     let mut by_inst: BTreeMap<String, Host> = BTreeMap::new();
@@ -386,6 +390,7 @@ fn merge_hosts(
                 cpu_percent: None,
                 mem_percent: None,
                 load_1: None,
+                cpu_count: None,
                 uptime_seconds: None,
             },
         );
@@ -400,6 +405,7 @@ fn merge_hosts(
             cpu_percent: None,
             mem_percent: None,
             load_1: None,
+            cpu_count: None,
             uptime_seconds: None,
         });
     }
@@ -408,6 +414,7 @@ fn merge_hosts(
         host.cpu_percent = cpu.get(&host.instance).copied();
         host.mem_percent = mem.get(&host.instance).copied();
         host.load_1 = load.get(&host.instance).copied();
+        host.cpu_count = cpu_count.get(&host.instance).copied();
         host.uptime_seconds = uptime.get(&host.instance).copied();
         if let Some(h) = hostnames.get(&host.instance) {
             host.hostname = h.clone();

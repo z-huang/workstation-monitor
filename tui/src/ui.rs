@@ -597,6 +597,11 @@ fn host_line(
     } else {
         "-".into()
     };
+    let load_style = match (host.up, host.load_1, host.cpu_count) {
+        (true, Some(l), Some(n)) if n > 0.0 && l > 1.5 * n => Style::default().fg(Color::Red),
+        (true, Some(l), Some(n)) if n > 0.0 && l > n => Style::default().fg(Color::Yellow),
+        _ => Style::default(),
+    };
     let uptime = if host.up {
         host.uptime_seconds
             .map(format::uptime)
@@ -619,7 +624,11 @@ fn host_line(
         host.up.then_some(host.mem_percent).flatten(),
         mem_w,
     ));
-    spans.push(Span::raw(format!(" {load:>width$}", width = HOST_LOAD_W)));
+    spans.push(Span::raw(" "));
+    spans.push(Span::styled(
+        format!("{load:>width$}", width = HOST_LOAD_W),
+        load_style,
+    ));
     spans.push(Span::raw(format!(" {uptime:>width$}", width = HOST_UPTIME_W)));
     Line::from(spans)
 }
