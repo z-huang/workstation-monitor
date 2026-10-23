@@ -33,7 +33,8 @@ const OTHER_COLOR: Color = Color::Gray;
 /// CPU chart hides users whose latest usage is below this percentage.
 const CPU_MIN_PERCENT: f64 = 1.0;
 const BAR_FILL: char = '█';
-const BAR_EMPTY: char = '░';
+/// Left-aligned partial blocks indexed by eighths filled (0 unused).
+const BAR_EIGHTHS: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
 const PROGRESS_WIDTH: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -588,10 +589,6 @@ fn host_line(
             .add_modifier(Modifier::BOLD);
     }
 
-    let (cpu_bar, cpu_style) =
-        progress_bar(host.up.then_some(host.cpu_percent).flatten(), cpu_w);
-    let (mem_bar, mem_style) =
-        progress_bar(host.up.then_some(host.mem_percent).flatten(), mem_w);
 
     let load = if host.up {
         host.load_1
@@ -608,41 +605,43 @@ fn host_line(
         "-".into()
     };
 
-    Line::from(vec![
+    let mut spans = vec![
         Span::styled(format!("{mark} "), mark_style),
         Span::styled(name, name_style),
-        Span::styled(format!(" {cpu_bar:<cpu_w$}"), cpu_style),
-        Span::styled(format!(" {mem_bar:<mem_w$}"), mem_style),
-        Span::raw(format!(" {load:>width$}", width = HOST_LOAD_W)),
-        Span::raw(format!(" {uptime:>width$}", width = HOST_UPTIME_W)),
-    ])
+        Span::raw(" "),
+    ];
+    spans.extend(progress_bar(
+        host.up.then_some(host.cpu_percent).flatten(),
+        cpu_w,
+    ));
+    spans.push(Span::raw(" "));
+    spans.extend(progress_bar(
+        host.up.then_some(host.mem_percent).flatten(),
+        mem_w,
+    ));
+    spans.push(Span::raw(format!(" {load:>width$}", width = HOST_LOAD_W)));
+    spans.push(Span::raw(format!(" {uptime:>width$}", width = HOST_UPTIME_W)));
+    Line::from(spans)
 }
 
-fn progress_bar(value: Option<f64>, col_width: usize) -> (String, Style) {
+/// Renders a bar plus percentage padded to `col_width`. The empty track is a
+/// bg colour rather than a shade glyph so partial cells blend into it.
+fn progress_bar(value: Option<f64>, col_width: usize) -> Vec<Span<'static>> {
     // Reserve room for " 100%" (or " -"); bar fills the rest.
     let pct_w = 5usize; // leading space + up to 4 chars ("100%")
     let bar_w = col_width.saturating_sub(pct_w).max(PROGRESS_WIDTH.min(col_width));
+    let track = Style::default().bg(FREE_COLOR);
 
     let Some(v) = value else {
-        let empty: String = std::iter::repeat(BAR_EMPTY)
-            .take(bar_w)
-            .chain(" -".chars())
-            .collect();
-        return (empty, Style::default().fg(Color::DarkGray));
+        return vec![
+            Span::styled(" ".repeat(bar_w), track),
+            Span::styled(
+                format!("{:<w$}", " -", w = col_width.saturating_sub(bar_w)),
+                Style::default().fg(Color::DarkGray),
+            ),
+        ];
     };
     let v = v.clamp(0.0, 100.0);
-    let filled = ((v / 100.0) * bar_w as f64).round() as usize;
-    let filled = filled.min(bar_w);
-    let mut bar = String::new();
-    for i in 0..bar_w {
-        if i < filled {
-            bar.push(BAR_FILL);
-        } else {
-            bar.push(BAR_EMPTY);
-        }
-    }
-    bar.push(' ');
-    bar.push_str(&format::percent_int(v));
     let color = if v >= 90.0 {
         Color::Red
     } else if v >= 70.0 {
@@ -650,7 +649,27 @@ fn progress_bar(value: Option<f64>, col_width: usize) -> (String, Style) {
     } else {
         Color::Green
     };
-    (bar, Style::default().fg(color))
+    let units = ((v / 100.0) * (bar_w * 8) as f64).round() as usize;
+    let units = units.min(bar_w * 8);
+    let (full, rem) = (units / 8, units % 8);
+
+    let mut filled = BAR_FILL.to_string().repeat(full);
+    if rem > 0 {
+        filled.push(BAR_EIGHTHS[rem]);
+    }
+    let empty = bar_w - full - usize::from(rem > 0);
+    vec![
+        Span::styled(filled, track.fg(color)),
+        Span::styled(" ".repeat(empty), track),
+        Span::styled(
+            format!(
+                "{:<w$}",
+                format!(" {}", format::percent_int(v)),
+                w = col_width.saturating_sub(bar_w)
+            ),
+            Style::default().fg(color),
+        ),
+    ]
 }
 
 fn draw_gpu_section(frame: &mut Frame, area: Rect, app: &App) -> usize {
@@ -750,37 +769,39 @@ fn gpu_line(
     max_total: f64,
 ) -> Line<'static> {
     let label = format!("{:>width$}", gpu.label(), width = label_w);
-    let bar_cols = ((gpu.total_bytes / max_total) * bar_w as f64).round() as usize;
-    let bar_cols = bar_cols.clamp(1, bar_w);
+    let total_units = bar_w * 8;
+    let to_units = |bytes: f64| ((bytes / max_total) * total_units as f64).round() as usize;
+    let bar_units = to_units(gpu.total_bytes).clamp(1, total_units);
+
+    // Owner of each eighth-cell unit: Some(color) for a user segment, None for free.
+    let mut owners: Vec<Option<Color>> = Vec::with_capacity(bar_units);
+    let mut cum = 0.0;
+    for seg in &gpu.segments {
+        cum += seg.bytes;
+        let end = to_units(cum).min(bar_units);
+        let color = app.color_for_user(&seg.user);
+        while owners.len() < end {
+            owners.push(Some(color));
+        }
+    }
+    owners.resize(bar_units, None);
 
     let mut spans = vec![Span::raw(label), Span::raw(" ")];
-    let mut remaining = bar_cols;
-
-    for seg in &gpu.segments {
-        if remaining == 0 {
-            break;
+    let mut run = String::new();
+    let mut run_style = Style::default();
+    for cell in owners.chunks(8) {
+        let (ch, style) = gpu_cell(cell);
+        if style != run_style && !run.is_empty() {
+            spans.push(Span::styled(std::mem::take(&mut run), run_style));
         }
-        let w = ((seg.bytes / gpu.total_bytes) * bar_cols as f64).round() as usize;
-        let w = w.min(remaining);
-        if w == 0 {
-            continue;
-        }
-        let color = app.color_for_user(&seg.user);
-        spans.push(Span::styled(
-            BAR_FILL.to_string().repeat(w),
-            Style::default().fg(color),
-        ));
-        remaining = remaining.saturating_sub(w);
+        run_style = style;
+        run.push(ch);
+    }
+    if !run.is_empty() {
+        spans.push(Span::styled(run, run_style));
     }
 
-    if remaining > 0 {
-        spans.push(Span::styled(
-            BAR_EMPTY.to_string().repeat(remaining),
-            Style::default().fg(FREE_COLOR),
-        ));
-    }
-
-    let pad = bar_w.saturating_sub(bar_cols);
+    let pad = bar_w.saturating_sub(bar_units.div_ceil(8));
     if pad > 0 {
         spans.push(Span::raw(" ".repeat(pad)));
     }
@@ -792,6 +813,28 @@ fn gpu_line(
     ));
 
     Line::from(spans)
+}
+
+/// Renders one bar cell from up to 8 unit owners: the leading owner is drawn
+/// as a partial block in fg, and whatever follows it shows through as bg.
+fn gpu_cell(cell: &[Option<Color>]) -> (char, Style) {
+    let lead = cell[0];
+    let k = cell.iter().take_while(|&&o| o == lead).count();
+    let Some(fg) = lead else {
+        return if k * 2 >= 8 {
+            (' ', Style::default().bg(FREE_COLOR))
+        } else {
+            (' ', Style::default())
+        };
+    };
+    if k == 8 {
+        return (BAR_FILL, Style::default().fg(fg));
+    }
+    let mut style = Style::default().fg(fg);
+    if let Some(&next) = cell.get(k..).and_then(|rest| rest.last()) {
+        style = style.bg(next.unwrap_or(FREE_COLOR));
+    }
+    (BAR_EIGHTHS[k], style)
 }
 
 /// Reserves the rightmost column of `area` for a scrollbar when `overflow`.
