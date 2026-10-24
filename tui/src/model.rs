@@ -67,7 +67,7 @@ pub struct UserSeries {
     pub last: f64,
 }
 
-/// GPU bar segment for processes hidden by `--min-uid`.
+/// GPU bar segment for processes hidden by the min-uid filter.
 pub const OTHER_USER: &str = "other";
 const CHART_RANGE_SECS: f64 = 3600.0;
 const CHART_STEP: &str = "30s";
@@ -171,11 +171,14 @@ pub fn fetch_fleet(
     })
 }
 
-/// Whether a sample's `uid` label passes the `--min-uid` filter. Samples
-/// without a numeric uid are kept.
+/// systemd `DynamicUser=` service accounts (e.g. earlyoom) and nobody/nfsnobody.
+const SYSTEM_HIGH_UIDS: std::ops::RangeInclusive<u32> = 61184..=65535;
+
+/// Whether a sample's `uid` label passes the min-uid filter (also hiding
+/// high system uids). Samples without a numeric uid are kept.
 fn uid_allowed(uid: Option<&str>, min_uid: u32) -> bool {
     uid.and_then(|u| u.parse::<u32>().ok())
-        .is_none_or(|u| u >= min_uid)
+        .is_none_or(|u| u >= min_uid && !SYSTEM_HIGH_UIDS.contains(&u))
 }
 
 fn fetch_user_charts(client: &PromClient, matcher: &str, min_uid: u32) -> Result<UserCharts> {
@@ -374,6 +377,15 @@ fn escape_label(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uid_filter_hides_system_accounts() {
+        assert!(uid_allowed(Some("10088"), 10000));
+        assert!(uid_allowed(None, 10000));
+        assert!(!uid_allowed(Some("999"), 10000));
+        assert!(!uid_allowed(Some("61876"), 10000)); // earlyoom (DynamicUser)
+        assert!(!uid_allowed(Some("65534"), 10000)); // nobody
+    }
 
     #[test]
     fn matcher_includes_extra_selectors() {
