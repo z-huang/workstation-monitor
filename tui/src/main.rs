@@ -8,7 +8,6 @@ mod ui;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use clap::Parser;
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
     MouseButton, MouseEventKind,
@@ -24,51 +23,51 @@ use model::{fetch_fleet, fetch_host_detail, parse_selectors};
 use prom::PromClient;
 use ui::{draw, App, Focus, View, VisibleRows};
 
-/// Compile-time default selectors (`KEY=VALUE,...`), set via:
-/// `FLEET_DEFAULT_SELECTORS=machine_type=workstation cargo build --release`
-const COMPILE_DEFAULT_SELECTORS: Option<&str> = option_env!("FLEET_DEFAULT_SELECTORS");
+macro_rules! env_or {
+    ($name:literal, $default:literal) => {
+        match option_env!($name) {
+            Some(v) => v,
+            None => $default,
+        }
+    };
+}
 
-#[derive(Debug, Parser)]
-#[command(name = "fleet-tui", about = "Fleet hosts + GPU memory TUI via Prometheus")]
-struct Args {
-    /// Prometheus base URL
-    #[arg(
-        long = "prometheus-url",
-        env = "PROMETHEUS_URL",
-        default_value = "http://localhost:9090"
-    )]
-    prometheus_url: String,
+// Configuration is baked in at build time; override via env vars to `cargo build`, e.g.
+// `FLEET_PROMETHEUS_URL=http://10.0.0.1:9090 FLEET_SELECTORS=machine_type=workstation cargo build --release`
 
-    /// Prometheus scrape job name
-    #[arg(long, default_value = "workstation")]
-    job: String,
+/// Prometheus base URL (`FLEET_PROMETHEUS_URL`).
+const PROMETHEUS_URL: &str = env_or!("FLEET_PROMETHEUS_URL", "http://localhost:9090");
+/// Prometheus scrape job name (`FLEET_JOB`).
+const JOB: &str = env_or!("FLEET_JOB", "workstation");
+/// Extra PromQL label matchers, `KEY=VALUE,...` (`FLEET_SELECTORS`).
+const SELECTORS: &str = env_or!("FLEET_SELECTORS", "");
+/// Only show users with uid >= this value, hiding system accounts (`FLEET_MIN_UID`).
+const MIN_UID: u32 = {
+    let v = parse_u64(env_or!("FLEET_MIN_UID", "10000"));
+    assert!(v <= u32::MAX as u64, "FLEET_MIN_UID out of range");
+    v as u32
+};
+/// Refresh interval in seconds (`FLEET_REFRESH_SECS`).
+const REFRESH_SECS: u64 = parse_u64(env_or!("FLEET_REFRESH_SECS", "5"));
 
-    /// Extra PromQL label matcher (repeatable or comma-separated).
-    /// Example: `--selector machine_type=workstation`
-    /// Runtime values override compile-time `FLEET_DEFAULT_SELECTORS`.
-    #[arg(
-        long = "selector",
-        value_name = "KEY=VALUE",
-        action = clap::ArgAction::Append,
-        env = "FLEET_SELECTORS",
-        value_delimiter = ','
-    )]
-    selectors: Vec<String>,
-
-    /// Only show users with uid >= this value (hides system accounts)
-    #[arg(long = "min-uid", env = "FLEET_MIN_UID", default_value_t = 10000)]
-    min_uid: u32,
-
-    /// Refresh interval in seconds
-    #[arg(long, default_value_t = 5)]
-    refresh: u64,
+/// Const decimal parser so a malformed build-time value fails the build.
+const fn parse_u64(s: &str) -> u64 {
+    let b = s.as_bytes();
+    assert!(!b.is_empty(), "empty numeric build-time setting");
+    let mut n: u64 = 0;
+    let mut i = 0;
+    while i < b.len() {
+        assert!(b[i].is_ascii_digit(), "non-digit in numeric build-time setting");
+        n = n * 10 + (b[i] - b'0') as u64;
+        i += 1;
+    }
+    n
 }
 
 fn main() -> Result<()> {
-    let args = Args::parse();
-    let selectors = resolve_selectors(&args.selectors)?;
-    let client = PromClient::new(&args.prometheus_url)?;
-    let mut app = App::new(args.refresh);
+    let selectors = resolve_selectors()?;
+    let client = PromClient::new(PROMETHEUS_URL)?;
+    let mut app = App::new(REFRESH_SECS);
 
     enable_raw_mode()?;
     let mut out = std::io::stdout();
@@ -76,22 +75,15 @@ fn main() -> Result<()> {
     let backend = CrosstermBackend::new(out);
     let mut terminal = Terminal::new(backend)?;
 
-    let run_result = run_loop(&mut terminal, &client, &mut app, &args, &selectors);
+    let run_result = run_loop(&mut terminal, &client, &mut app, &selectors);
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), DisableMouseCapture, LeaveAlternateScreen)?;
     run_result
 }
 
-/// Prefer runtime `--selector` / `FLEET_SELECTORS`; else compile-time defaults.
-fn resolve_selectors(cli: &[String]) -> Result<Vec<(String, String)>> {
-    if !cli.is_empty() {
-        return parse_selectors(cli);
-    }
-    let Some(defaults) = COMPILE_DEFAULT_SELECTORS else {
-        return Ok(Vec::new());
-    };
-    let raw: Vec<String> = defaults
+fn resolve_selectors() -> Result<Vec<(String, String)>> {
+    let raw: Vec<String> = SELECTORS
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -104,10 +96,9 @@ fn run_loop(
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     client: &PromClient,
     app: &mut App,
-    args: &Args,
     selectors: &[(String, String)],
 ) -> Result<()> {
-    let refresh = Duration::from_secs(args.refresh.max(1));
+    let refresh = Duration::from_secs(REFRESH_SECS.max(1));
     let mut last_fetch = Instant::now()
         .checked_sub(refresh)
         .unwrap_or_else(Instant::now);
@@ -115,11 +106,11 @@ fn run_loop(
 
     loop {
         if last_fetch.elapsed() >= refresh {
-            refresh_all(client, app, args, selectors);
+            refresh_all(client, app, selectors);
             app.reveal_hosts_cursor(visible.hosts);
             last_fetch = Instant::now();
         } else if app.detail_stale() {
-            refresh_detail(client, app, args, selectors);
+            refresh_detail(client, app, selectors);
         }
 
         terminal.draw(|f| {
@@ -197,20 +188,20 @@ fn run_loop(
     Ok(())
 }
 
-fn refresh_all(client: &PromClient, app: &mut App, args: &Args, selectors: &[(String, String)]) {
-    match fetch_fleet(client, &args.job, selectors, args.min_uid) {
+fn refresh_all(client: &PromClient, app: &mut App, selectors: &[(String, String)]) {
+    match fetch_fleet(client, JOB, selectors, MIN_UID) {
         Ok(snap) => app.apply_snapshot(snap),
         Err(e) => app.set_error(e.to_string()),
     }
-    refresh_detail(client, app, args, selectors);
+    refresh_detail(client, app, selectors);
 }
 
 /// Fetch history for the open detail page, if any.
-fn refresh_detail(client: &PromClient, app: &mut App, args: &Args, selectors: &[(String, String)]) {
+fn refresh_detail(client: &PromClient, app: &mut App, selectors: &[(String, String)]) {
     let Some(instance) = app.detail_instance().map(str::to_string) else {
         return;
     };
-    match fetch_host_detail(client, &args.job, selectors, &instance) {
+    match fetch_host_detail(client, JOB, selectors, &instance) {
         Ok(detail) => app.apply_detail(detail),
         Err(e) => {
             // Store an empty detail so a failing host isn't refetched every tick.

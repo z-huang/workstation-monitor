@@ -110,39 +110,29 @@ scrape_configs:
 - **Left:** Hosts table (CPU / Mem progress bars, Load 1m, uptime) + GPU stacked memory bars
 - **Right:** last-1h per-user charts — GPU memory, CPU %, system Memory (top 6 users; Name / Last legend)
 
+All settings are fixed at **compile time** (there are no CLI flags or runtime env vars). Override the defaults by setting env vars when building:
+
 ```sh
 cd tui
-cargo run --release
+cargo build --release
 # or
-cargo run --release -- \
-  --prometheus-url http://192.168.204.14:9090 \
-  --job workstation \
-  --selector machine_type=workstation \
-  --refresh 5
+FLEET_PROMETHEUS_URL=http://192.168.204.14:9090 \
+FLEET_JOB=workstation \
+FLEET_SELECTORS=machine_type=workstation,site=lab \
+FLEET_REFRESH_SECS=5 \
+  cargo build --release
+./target/release/fleet-tui
 ```
 
-Extra PromQL label matchers can be set at **runtime** or baked in at **compile time**:
+Selectors become PromQL matchers on every query, e.g. `up{job="workstation",machine_type="workstation"}`.
 
-```sh
-# Runtime (CLI, repeatable or comma-separated)
-cargo run --release -- --job workstation --selector machine_type=workstation --selector site=lab
-# same via env
-FLEET_SELECTORS=machine_type=workstation,site=lab cargo run --release -- --job workstation
-
-# Compile-time default (baked into the binary; overridden by runtime --selector / FLEET_SELECTORS)
-FLEET_DEFAULT_SELECTORS=machine_type=workstation cargo build --release
-./target/release/fleet-tui --prometheus-url http://172.16.131.11:9090 --job workstation
-```
-
-These become PromQL matchers on every query, e.g. `up{job="workstation",machine_type="workstation"}`.
-
-| Flag / env | Default | Description |
+| Build-time env | Default | Description |
 | --- | --- | --- |
-| `--prometheus-url` / `PROMETHEUS_URL` | `http://localhost:9090` | Prometheus base URL |
-| `--job` | `workstation` | Scrape job name (must match Prometheus) |
-| `--selector` / `FLEET_SELECTORS` | _(none)_ | Extra `KEY=VALUE` label matchers (repeatable / comma-separated). Overrides compile-time `FLEET_DEFAULT_SELECTORS` |
-| `--min-uid` / `FLEET_MIN_UID` | `10000` | Only show users with uid >= this value (GPU bars, legends and user charts) |
-| `--refresh` | `5` | Refresh interval in seconds |
+| `FLEET_PROMETHEUS_URL` | `http://localhost:9090` | Prometheus base URL |
+| `FLEET_JOB` | `workstation` | Scrape job name (must match Prometheus) |
+| `FLEET_SELECTORS` | _(none)_ | Extra `KEY=VALUE` label matchers, comma-separated |
+| `FLEET_MIN_UID` | `10000` | Only show users with uid >= this value (GPU bars, legends and user charts) |
+| `FLEET_REFRESH_SECS` | `5` | Refresh interval in seconds |
 
 Keys: `Tab`/`Shift+Tab` cycle focus Hosts → GPU → the three user charts · `↑`/`↓` or `j`/`k` move/scroll (on a chart: its legend) · `Space` select host · `Enter` host detail page (CPU / load / memory / swap / network history; `Esc` back, `↑`/`↓` prev/next host) · `a` select all / clear (Hosts focus) · click a Hosts column header to sort (again to reverse) · `q` quit
 
