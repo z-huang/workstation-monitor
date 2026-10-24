@@ -144,6 +144,6 @@ These become PromQL matchers on every query, e.g. `up{job="workstation",machine_
 | `--min-uid` / `FLEET_MIN_UID` | `10000` | Only show users with uid >= this value (GPU bars, legends and user charts) |
 | `--refresh` | `5` | Refresh interval in seconds |
 
-Keys: `Tab` focus Hosts/GPU · `↑`/`↓` or `j`/`k` move/scroll · `Space` select host · `Enter` host detail page (CPU / load / memory / swap / network history; `Esc` back, `↑`/`↓` prev/next host) · `a` select all / clear (Hosts focus) · click a Hosts column header to sort (again to reverse) · `r` refresh · `q` quit
+Keys: `Tab`/`Shift+Tab` cycle focus Hosts → GPU → the three user charts · `↑`/`↓` or `j`/`k` move/scroll (on a chart: its legend) · `Space` select host · `Enter` host detail page (CPU / load / memory / swap / network history; `Esc` back, `↑`/`↓` prev/next host) · `a` select all / clear (Hosts focus) · click a Hosts column header to sort (again to reverse) · `r` refresh · `q` quit
 
 Empty selection shows all hosts; with hosts selected, GPU bars and user charts filter to those hosts only.

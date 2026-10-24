@@ -175,7 +175,8 @@ fn run_loop(
                 KeyCode::Down | KeyCode::Char('j') => app.step_host_detail(1, visible.hosts),
                 _ => {}
             },
-            KeyCode::Tab => app.toggle_focus(),
+            KeyCode::Tab => app.cycle_focus(true),
+            KeyCode::BackTab => app.cycle_focus(false),
             KeyCode::Enter => {
                 if app.focus == Focus::Hosts {
                     app.open_host_detail();
@@ -191,14 +192,10 @@ fn run_loop(
                     app.select_all_hosts();
                 }
             }
-            KeyCode::Up | KeyCode::Char('k') => app.scroll_up(false, visible.hosts),
-            KeyCode::Down | KeyCode::Char('j') => {
-                app.scroll_down(false, visible.hosts, visible.gpus);
-            }
-            KeyCode::PageUp => app.scroll_up(true, visible.hosts),
-            KeyCode::PageDown => {
-                app.scroll_down(true, visible.hosts, visible.gpus);
-            }
+            KeyCode::Up | KeyCode::Char('k') => app.scroll(-1, &visible),
+            KeyCode::Down | KeyCode::Char('j') => app.scroll(1, &visible),
+            KeyCode::PageUp => app.scroll(-10, &visible),
+            KeyCode::PageDown => app.scroll(10, &visible),
             _ => {}
         }
     }

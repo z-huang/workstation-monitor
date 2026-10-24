@@ -68,6 +68,8 @@ fn panel_title(text: String) -> Line<'static> {
 pub enum Focus {
     Hosts,
     Gpu,
+    /// One of the right-hand user charts; arrow keys scroll its legend.
+    Chart(ChartKind),
 }
 
 /// Hosts table column the rows are sorted by.
@@ -277,11 +279,18 @@ impl App {
         self.error = Some(err.into());
     }
 
-    pub fn toggle_focus(&mut self) {
-        self.focus = match self.focus {
-            Focus::Hosts => Focus::Gpu,
-            Focus::Gpu => Focus::Hosts,
-        };
+    /// Tab / Shift+Tab: cycle Hosts → GPU → the three charts.
+    pub fn cycle_focus(&mut self, forward: bool) {
+        const ORDER: [Focus; 5] = [
+            Focus::Hosts,
+            Focus::Gpu,
+            Focus::Chart(ChartKind::GpuMemory),
+            Focus::Chart(ChartKind::Cpu),
+            Focus::Chart(ChartKind::Memory),
+        ];
+        let i = ORDER.iter().position(|&f| f == self.focus).unwrap_or(0);
+        let step = if forward { 1 } else { ORDER.len() - 1 };
+        self.focus = ORDER[(i + step) % ORDER.len()];
     }
 
     pub fn toggle_host_selection(&mut self) {
@@ -391,29 +400,12 @@ impl App {
         series
     }
 
-    pub fn scroll_up(&mut self, page: bool, hosts_visible: usize) {
-        let step = if page { 10 } else { 1 };
+    /// Arrow / page keys: move the hosts cursor, or scroll the focused pane.
+    pub fn scroll(&mut self, delta: isize, visible: &VisibleRows) {
         match self.focus {
-            Focus::Hosts => {
-                self.move_hosts_cursor(-(step as isize), hosts_visible);
-            }
-            Focus::Gpu => {
-                self.gpu_scroll = self.gpu_scroll.saturating_sub(step);
-            }
-        }
-    }
-
-    pub fn scroll_down(&mut self, page: bool, hosts_visible: usize, gpu_visible: usize) {
-        let step = if page { 10 } else { 1 };
-        match self.focus {
-            Focus::Hosts => {
-                self.move_hosts_cursor(step as isize, hosts_visible);
-            }
-            Focus::Gpu => {
-                let n = self.filtered_gpus().len();
-                let max = n.saturating_sub(gpu_visible);
-                self.gpu_scroll = (self.gpu_scroll + step).min(max);
-            }
+            Focus::Hosts => self.move_hosts_cursor(delta, visible.hosts),
+            Focus::Gpu => self.scroll_pane(Pane::Gpu, delta, visible),
+            Focus::Chart(kind) => self.scroll_pane(Pane::Legend(kind), delta, visible),
         }
     }
 
@@ -463,7 +455,15 @@ impl App {
                 }
             }
             Some(Pane::Gpu) => self.focus = Focus::Gpu,
-            _ => {}
+            _ => {
+                let pos = Position::new(col, row);
+                if let Some(kind) = ChartKind::ALL
+                    .into_iter()
+                    .find(|k| visible.charts[k.index()].contains(pos))
+                {
+                    self.focus = Focus::Chart(kind);
+                }
+            }
         }
     }
 
@@ -524,6 +524,8 @@ pub enum ChartKind {
 }
 
 impl ChartKind {
+    pub const ALL: [ChartKind; 3] = [ChartKind::GpuMemory, ChartKind::Cpu, ChartKind::Memory];
+
     pub const fn index(self) -> usize {
         match self {
             ChartKind::GpuMemory => 0,
@@ -555,6 +557,8 @@ pub struct VisibleRows {
     pub gpu_area: Rect,
     /// Area and visible row count of each user-chart legend.
     pub legends: [(Rect, usize); 3],
+    /// Whole panel of each user chart, indexed by [`ChartKind::index`].
+    pub charts: [Rect; 3],
 }
 
 impl VisibleRows {
@@ -567,7 +571,7 @@ impl VisibleRows {
         if self.gpu_area.contains(pos) {
             return Some(Pane::Gpu);
         }
-        [ChartKind::GpuMemory, ChartKind::Cpu, ChartKind::Memory]
+        ChartKind::ALL
             .into_iter()
             .find(|k| self.legends[k.index()].0.contains(pos))
             .map(Pane::Legend)
@@ -614,7 +618,7 @@ pub fn draw(frame: &mut Frame, app: &App) -> VisibleRows {
 
     let (hosts_visible, host_header) = draw_hosts(frame, left[0], app);
     let (gpus_visible, hovered) = draw_gpu_section(frame, left[1], app);
-    let legends = draw_user_charts(frame, cols[1], app);
+    let (charts, legends) = draw_user_charts(frame, cols[1], app);
     draw_status(frame, chunks[2], app);
     if let (Some(seg), Some((col, row))) = (hovered, app.mouse) {
         draw_gpu_tooltip(frame, app, seg, col, row);
@@ -627,6 +631,7 @@ pub fn draw(frame: &mut Frame, app: &App) -> VisibleRows {
         host_header,
         gpu_area: left[1],
         legends,
+        charts,
     }
 }
 
@@ -1242,10 +1247,10 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
         ))
     } else if app.focus == Focus::Hosts {
         Line::from(Span::raw(
-            " Tab focus  ↑↓ move  Space select  Enter details  a all  r refresh  q quit ",
+            " Tab/S-Tab focus  ↑↓ move  Space select  Enter details  a all  r refresh  q quit ",
         ))
     } else {
-        Line::from(Span::raw(" Tab focus  ↑↓ scroll  r refresh  q quit "))
+        Line::from(Span::raw(" Tab/S-Tab focus  ↑↓ scroll  r refresh  q quit "))
     };
     frame.render_widget(Paragraph::new(line), area);
 }
@@ -1257,7 +1262,8 @@ enum SeriesFmt {
 }
 
 /// Returns each legend's area and visible row count, indexed by [`ChartKind::index`].
-fn draw_user_charts(frame: &mut Frame, area: Rect, app: &App) -> [(Rect, usize); 3] {
+/// Also returns each panel's area, indexed by [`ChartKind::index`].
+fn draw_user_charts(frame: &mut Frame, area: Rect, app: &App) -> ([Rect; 3], [(Rect, usize); 3]) {
     let panels = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -1273,13 +1279,14 @@ fn draw_user_charts(frame: &mut Frame, area: Rect, app: &App) -> [(Rect, usize);
         .map(|s| s.charts.range_secs)
         .unwrap_or(3600.0);
 
-    let kinds = [ChartKind::GpuMemory, ChartKind::Cpu, ChartKind::Memory];
+    let mut charts = [Rect::default(); 3];
     let mut legends = [(Rect::default(), 0); 3];
-    for (panel, kind) in panels.iter().zip(kinds) {
+    for (panel, kind) in panels.iter().zip(ChartKind::ALL) {
         let series = app.filtered_chart_series(kind);
+        charts[kind.index()] = *panel;
         legends[kind.index()] = draw_series_panel(frame, *panel, kind, &series, range, app);
     }
-    legends
+    (charts, legends)
 }
 
 fn draw_series_panel(
@@ -1295,7 +1302,7 @@ fn draw_series_panel(
         ChartKind::Cpu => (" CPU ", SeriesFmt::CpuPercent),
         ChartKind::Memory => (" Memory ", SeriesFmt::Bytes),
     };
-    let block = panel(panel_title(title.into()), false);
+    let block = panel(panel_title(title.into()), app.focus == Focus::Chart(kind));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
