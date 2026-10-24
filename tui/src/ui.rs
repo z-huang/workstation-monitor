@@ -1319,16 +1319,27 @@ fn draw_series_panel(
         ])
         .split(inner);
 
-    draw_series_chart(frame, parts[0], series, range_secs, app, fmt);
-    let visible = draw_series_legend(
-        frame,
-        parts[2],
-        series,
-        app.legend_scroll[kind.index()],
-        app,
-        fmt,
-    );
-    (parts[2], visible)
+    let legend = parts[2];
+    let scroll = legend_scroll_clamped(app.legend_scroll[kind.index()], series.len(), legend);
+    // A legend row under the mouse highlights that user's line. Row 0 is the header.
+    let hovered = app.mouse.and_then(|(col, row)| {
+        if !legend.contains(Position::new(col, row)) || row == legend.y {
+            return None;
+        }
+        series
+            .get(scroll + (row - legend.y - 1) as usize)
+            .map(|s| s.user.as_str())
+    });
+
+    draw_series_chart(frame, parts[0], series, range_secs, app, fmt, hovered);
+    let visible = draw_series_legend(frame, legend, series, scroll, app, fmt, hovered);
+    (legend, visible)
+}
+
+/// Legend scroll offset clamped so the last page stays full.
+fn legend_scroll_clamped(scroll: usize, len: usize, area: Rect) -> usize {
+    let visible = area.height.saturating_sub(1) as usize;
+    scroll.min(len.saturating_sub(visible))
 }
 
 fn draw_series_chart(
@@ -1338,6 +1349,7 @@ fn draw_series_chart(
     range_secs: f64,
     app: &App,
     fmt: SeriesFmt,
+    hovered: Option<&str>,
 ) {
     if series.is_empty() {
         frame.render_widget(
@@ -1363,14 +1375,24 @@ fn draw_series_chart(
         SeriesFmt::CpuPercent => format::nice_ceil(y_max * 1.05),
     };
 
-    let datasets: Vec<Dataset> = series
-        .iter()
+    // With a hovered user, dim everyone else and draw the hovered line last
+    // so it sits on top.
+    let mut ordered: Vec<&UserSeries> = series.iter().collect();
+    if let Some(user) = hovered {
+        ordered.sort_by_key(|s| s.user == user);
+    }
+    let datasets: Vec<Dataset> = ordered
+        .into_iter()
         .map(|s| {
+            let color = match hovered {
+                Some(user) if user != s.user => Color::DarkGray,
+                _ => app.color_for_user(&s.user),
+            };
             Dataset::default()
                 .name(s.user.as_str())
                 .marker(symbols::Marker::Braille)
                 .graph_type(GraphType::Line)
-                .style(Style::default().fg(app.color_for_user(&s.user)))
+                .style(Style::default().fg(color))
                 .data(&s.points)
         })
         .collect();
@@ -1419,9 +1441,9 @@ fn draw_series_legend(
     scroll: usize,
     app: &App,
     fmt: SeriesFmt,
+    hovered: Option<&str>,
 ) -> usize {
     let visible = area.height.saturating_sub(1) as usize;
-    let scroll = scroll.min(series.len().saturating_sub(visible));
     let (content, track) = split_scrollbar(area, series.len() > visible);
 
     let mut lines = vec![Line::from(vec![
@@ -1445,14 +1467,19 @@ fn draw_series_legend(
             SeriesFmt::CpuPercent => format::cpu_percent(s.last),
         };
         let color = app.color_for_user(&s.user);
-        lines.push(Line::from(vec![
+        let line = Line::from(vec![
             Span::styled("■ ", Style::default().fg(color)),
             Span::styled(
                 format!("{:<10}", truncate(&s.user, 10)),
                 Style::default().fg(color),
             ),
             Span::raw(format!("{last:>8}")),
-        ]));
+        ]);
+        lines.push(if hovered == Some(s.user.as_str()) {
+            line.patch_style(Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED))
+        } else {
+            line
+        });
     }
 
     frame.render_widget(Paragraph::new(lines), content);
