@@ -152,7 +152,7 @@ impl App {
             snapshot: None,
             last_refresh: None,
             error: None,
-            focus: Focus::Gpu,
+            focus: Focus::Hosts,
             hosts_scroll: 0,
             hosts_cursor: 0,
             host_sort: HostSort::Hostname,
