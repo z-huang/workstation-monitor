@@ -1369,10 +1369,11 @@ fn draw_series_chart(
     if y_max <= 0.0 {
         y_max = 1.0;
     }
-    // Nice integer-friendly upper bound, with light headroom.
+    // Nice integer-friendly upper bound, no headroom, so e.g. a 1960% peak
+    // gets a 2000% axis rather than 2500%.
     y_max = match fmt {
-        SeriesFmt::Bytes => format::nice_bytes_ceil(y_max * 1.05),
-        SeriesFmt::CpuPercent => format::nice_ceil(y_max * 1.05),
+        SeriesFmt::Bytes => format::nice_bytes_ceil(y_max),
+        SeriesFmt::CpuPercent => format::nice_ceil(y_max),
     };
 
     // With a hovered user, dim everyone else and draw the hovered line last
