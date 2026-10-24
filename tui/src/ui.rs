@@ -9,14 +9,15 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::symbols;
 use ratatui::widgets::{
-    Axis, Block, Borders, Chart, Dataset, GraphType, Paragraph, Scrollbar,
+    Axis, Block, Borders, Chart, Clear, Dataset, GraphType, Paragraph, Scrollbar,
     ScrollbarOrientation, ScrollbarState,
 };
 use ratatui::Frame;
 
 use crate::format;
 use crate::model::{
-    aggregate_user_series, FleetSnapshot, GpuBar, Host, HostDetail, UserSeries, OTHER_USER,
+    aggregate_user_series, FleetSnapshot, GpuBar, Host, HostDetail, Segment, UserSeries,
+    OTHER_USER,
 };
 
 const USER_PALETTE: [Color; 8] = [
@@ -66,6 +67,8 @@ pub struct App {
     /// Scroll offset of each user-chart legend, indexed by [`ChartKind::index`].
     pub legend_scroll: [usize; 3],
     pub user_colors: HashMap<String, Color>,
+    /// Last mouse position, for hover effects on the GPU bars.
+    pub mouse: Option<(u16, u16)>,
     pub view: View,
     /// History for the detail page; may lag `view` until the next fetch.
     pub detail: Option<HostDetail>,
@@ -85,6 +88,7 @@ impl App {
             gpu_scroll: 0,
             legend_scroll: [0; 3],
             user_colors: HashMap::new(),
+            mouse: None,
             view: View::Fleet,
             detail: None,
         }
@@ -488,9 +492,12 @@ pub fn draw(frame: &mut Frame, app: &App) -> VisibleRows {
         .split(cols[0]);
 
     let hosts_visible = draw_hosts(frame, left[0], app);
-    let gpus_visible = draw_gpu_section(frame, left[1], app);
+    let (gpus_visible, hovered) = draw_gpu_section(frame, left[1], app);
     let legends = draw_user_charts(frame, cols[1], app);
     draw_status(frame, chunks[2], app);
+    if let (Some(seg), Some((col, row))) = (hovered, app.mouse) {
+        draw_gpu_tooltip(frame, app, seg, col, row);
+    }
 
     VisibleRows {
         hosts: hosts_visible,
@@ -756,7 +763,13 @@ fn progress_bar(value: Option<f64>, col_width: usize) -> Vec<Span<'static>> {
     ]
 }
 
-fn draw_gpu_section(frame: &mut Frame, area: Rect, app: &App) -> usize {
+/// Draws the GPU pane; returns the visible row count and the bar segment
+/// under the mouse, if any.
+fn draw_gpu_section<'a>(
+    frame: &mut Frame,
+    area: Rect,
+    app: &'a App,
+) -> (usize, Option<&'a Segment>) {
     let focused = app.focus == Focus::Gpu;
     let border = if focused {
         Style::default().fg(Color::Cyan)
@@ -771,7 +784,7 @@ fn draw_gpu_section(frame: &mut Frame, area: Rect, app: &App) -> usize {
     frame.render_widget(block, area);
 
     if inner.height < 2 {
-        return 0;
+        return (0, None);
     }
 
     let legend_h = legend_height(app, inner.width);
@@ -792,16 +805,21 @@ fn draw_gpu_section(frame: &mut Frame, area: Rect, app: &App) -> usize {
 
     let gpu_n = app.filtered_gpus().len();
     let (chart, track) = split_scrollbar(parts[0], gpu_n > parts[0].height as usize);
-    let gpus_visible = draw_gpu_chart(frame, chart, app);
+    let (gpus_visible, hovered) = draw_gpu_chart(frame, chart, app);
     if let Some(track) = track {
         draw_vscroll(frame, track, gpu_n, gpus_visible, app.gpu_scroll);
     }
     draw_x_axis(frame, parts[1], app, chart);
     draw_legend(frame, parts[2], app);
-    gpus_visible
+    (gpus_visible, hovered)
 }
 
-fn draw_gpu_chart(frame: &mut Frame, area: Rect, app: &App) -> usize {
+/// Draws the bars; returns the visible row count and the segment under the mouse.
+fn draw_gpu_chart<'a>(
+    frame: &mut Frame,
+    area: Rect,
+    app: &'a App,
+) -> (usize, Option<&'a Segment>) {
     let gpus = app.filtered_gpus();
     let max_total = app.filtered_max_gpu_total().max(1.0);
     let axis_max = format::nice_bytes_ceil(max_total).max(1.0);
@@ -814,7 +832,7 @@ fn draw_gpu_chart(frame: &mut Frame, area: Rect, app: &App) -> usize {
             )),
             area,
         );
-        return 0;
+        return (0, None);
     }
 
     let label_w = gpu_label_width(&gpus);
@@ -833,7 +851,19 @@ fn draw_gpu_chart(frame: &mut Frame, area: Rect, app: &App) -> usize {
     }
 
     frame.render_widget(Paragraph::new(lines), area);
-    row_budget
+
+    let bar_x = area.x + (label_w + gap) as u16;
+    let hovered = app.mouse.and_then(|(col, row)| {
+        if !area.contains(Position::new(col, row)) || col < bar_x {
+            return None;
+        }
+        let gpu = *gpus.get(app.gpu_scroll + (row - area.y) as usize)?;
+        // Sample the middle of the cell so a shared cell picks its majority owner.
+        let unit = (col - bar_x) as usize * 8 + 4;
+        let seg = unit_owners(gpu, bar_w * 8, axis_max).get(unit).copied().flatten()?;
+        Some(seg)
+    });
+    (row_budget, hovered)
 }
 
 fn gpu_label_width(gpus: &[&GpuBar]) -> usize {
@@ -853,22 +883,11 @@ fn gpu_line(
     max_total: f64,
 ) -> Line<'static> {
     let label = format!("{:>width$}", gpu.label(), width = label_w);
-    let total_units = bar_w * 8;
-    let to_units = |bytes: f64| ((bytes / max_total) * total_units as f64).round() as usize;
-    let bar_units = to_units(gpu.total_bytes).clamp(1, total_units);
-
-    // Owner of each eighth-cell unit: Some(color) for a user segment, None for free.
-    let mut owners: Vec<Option<Color>> = Vec::with_capacity(bar_units);
-    let mut cum = 0.0;
-    for seg in &gpu.segments {
-        cum += seg.bytes;
-        let end = to_units(cum).min(bar_units);
-        let color = app.color_for_user(&seg.user);
-        while owners.len() < end {
-            owners.push(Some(color));
-        }
-    }
-    owners.resize(bar_units, None);
+    let owners: Vec<Option<Color>> = unit_owners(gpu, bar_w * 8, max_total)
+        .iter()
+        .map(|seg| seg.map(|s| app.color_for_user(&s.user)))
+        .collect();
+    let bar_units = owners.len();
 
     let mut spans = vec![Span::raw(label), Span::raw(" ")];
     let mut run = String::new();
@@ -897,6 +916,49 @@ fn gpu_line(
     ));
 
     Line::from(spans)
+}
+
+/// Owner of each eighth-cell unit of `gpu`'s bar, out of `total_units` for
+/// `max_total` bytes: Some(segment) for a user, None for free.
+fn unit_owners(gpu: &GpuBar, total_units: usize, max_total: f64) -> Vec<Option<&Segment>> {
+    let to_units = |bytes: f64| ((bytes / max_total) * total_units as f64).round() as usize;
+    let bar_units = to_units(gpu.total_bytes).clamp(1, total_units);
+    let mut owners = Vec::with_capacity(bar_units);
+    let mut cum = 0.0;
+    for seg in &gpu.segments {
+        cum += seg.bytes;
+        let end = to_units(cum).min(bar_units);
+        while owners.len() < end {
+            owners.push(Some(seg));
+        }
+    }
+    owners.resize(bar_units, None);
+    owners
+}
+
+/// Small box beside the mouse naming the hovered segment's user and usage.
+fn draw_gpu_tooltip(frame: &mut Frame, app: &App, seg: &Segment, col: u16, row: u16) {
+    let color = app.color_for_user(&seg.user);
+    let lines = vec![Line::from(vec![
+        Span::styled(
+            seg.user.clone(),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(format!("   {}", format::bytes(seg.bytes))),
+    ])];
+    let content_w = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
+    let screen = frame.area();
+    let w = (content_w + 2).min(screen.width);
+    let h = (lines.len() as u16 + 2).min(screen.height);
+    // Below-right of the cursor, flipped to the other side near an edge.
+    let x = if col + 2 + w <= screen.right() { col + 2 } else { col.saturating_sub(w + 1) };
+    let y = if row + 1 + h <= screen.bottom() { row + 1 } else { row.saturating_sub(h) };
+    let area = Rect::new(x, y, w, h);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Gray));
+    frame.render_widget(Clear, area);
+    frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 /// Renders one bar cell from up to 8 unit owners: the leading owner is drawn

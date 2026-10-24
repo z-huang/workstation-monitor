@@ -139,6 +139,10 @@ fn run_loop(
                     }
                     continue;
                 }
+                if m.kind == MouseEventKind::Moved {
+                    app.mouse = Some((m.column, m.row));
+                    continue;
+                }
                 let delta = match m.kind {
                     MouseEventKind::ScrollUp => -1,
                     MouseEventKind::ScrollDown => 1,
