@@ -1242,15 +1242,15 @@ fn legend_lines(app: &App, width: u16) -> Vec<Line<'static>> {
 fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
     let line = if let Some(err) = &app.error {
         Line::from(Span::styled(
-            format!(" error: {err}   r retry  q quit "),
+            format!(" error: {err}   q quit "),
             Style::default().fg(Color::Red),
         ))
     } else if app.focus == Focus::Hosts {
         Line::from(Span::raw(
-            " Tab/S-Tab focus  ↑↓ move  Space select  Enter details  a all  r refresh  q quit ",
+            " Tab/S-Tab focus  ↑↓ move  Space select  Enter details  a all  q quit ",
         ))
     } else {
-        Line::from(Span::raw(" Tab/S-Tab focus  ↑↓ scroll  r refresh  q quit "))
+        Line::from(Span::raw(" Tab/S-Tab focus  ↑↓ scroll  q quit "))
     };
     frame.render_widget(Paragraph::new(line), area);
 }
@@ -1680,11 +1680,11 @@ fn draw_metric_chart(
 fn draw_host_status(frame: &mut Frame, area: Rect, app: &App) {
     let line = if let Some(err) = &app.error {
         Line::from(Span::styled(
-            format!(" error: {err}   r retry  Esc back  q quit "),
+            format!(" error: {err}   Esc back  q quit "),
             Style::default().fg(Color::Red),
         ))
     } else {
-        Line::from(Span::raw(" Esc back  ↑↓ prev/next host  r refresh  q quit "))
+        Line::from(Span::raw(" Esc back  ↑↓ prev/next host  q quit "))
     };
     frame.render_widget(Paragraph::new(line), area);
 }

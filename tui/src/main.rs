@@ -162,11 +162,6 @@ fn run_loop(
         match key.code {
             KeyCode::Char('q') => break,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
-            KeyCode::Char('r') => {
-                refresh_all(client, app, args, selectors);
-                app.reveal_hosts_cursor(visible.hosts);
-                last_fetch = Instant::now();
-            }
             _ if matches!(app.view, View::Host(_)) => match key.code {
                 KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h') => {
                     app.close_host_detail();
