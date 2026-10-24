@@ -116,6 +116,7 @@ fn run_loop(
     loop {
         if last_fetch.elapsed() >= refresh {
             refresh_all(client, app, args, selectors);
+            app.reveal_hosts_cursor(visible.hosts);
             last_fetch = Instant::now();
         } else if app.detail_stale() {
             refresh_detail(client, app, args, selectors);
@@ -163,6 +164,7 @@ fn run_loop(
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
             KeyCode::Char('r') => {
                 refresh_all(client, app, args, selectors);
+                app.reveal_hosts_cursor(visible.hosts);
                 last_fetch = Instant::now();
             }
             _ if matches!(app.view, View::Host(_)) => match key.code {

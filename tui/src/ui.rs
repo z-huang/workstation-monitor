@@ -1,5 +1,6 @@
 //! Terminal UI: hosts table + GPU stacked memory bars.
 
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::collections::HashMap;
 
@@ -46,6 +47,49 @@ pub enum Focus {
     Gpu,
 }
 
+/// Hosts table column the rows are sorted by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostSort {
+    Hostname,
+    Cpu,
+    Mem,
+    Load,
+    Uptime,
+}
+
+impl HostSort {
+    /// Value compared for metric columns; down hosts have none.
+    fn metric(self, host: &Host) -> Option<f64> {
+        if !host.up {
+            return None;
+        }
+        match self {
+            HostSort::Hostname => None,
+            HostSort::Cpu => host.cpu_percent,
+            HostSort::Mem => host.mem_percent,
+            HostSort::Load => host.load_1,
+            HostSort::Uptime => host.uptime_seconds,
+        }
+    }
+
+    /// Orders `a` before `b`. Hosts without a value sort last either way;
+    /// ties fall back to hostname.
+    fn compare(self, a: &Host, b: &Host, desc: bool) -> Ordering {
+        let dir = |o: Ordering| if desc { o.reverse() } else { o };
+        let by_name = a.hostname.cmp(&b.hostname);
+        if self == HostSort::Hostname {
+            return dir(by_name);
+        }
+        match (self.metric(a), self.metric(b)) {
+            (Some(x), Some(y)) => dir(x.partial_cmp(&y).unwrap_or(Ordering::Equal)),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        }
+        .then(by_name)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum View {
     Fleet,
@@ -61,6 +105,8 @@ pub struct App {
     pub focus: Focus,
     pub hosts_scroll: usize,
     pub hosts_cursor: usize,
+    pub host_sort: HostSort,
+    pub host_sort_desc: bool,
     /// Selected host `instance` labels. Empty means show all hosts.
     pub selected_hosts: HashSet<String>,
     pub gpu_scroll: usize,
@@ -84,6 +130,8 @@ impl App {
             focus: Focus::Gpu,
             hosts_scroll: 0,
             hosts_cursor: 0,
+            host_sort: HostSort::Hostname,
+            host_sort_desc: false,
             selected_hosts: HashSet::new(),
             gpu_scroll: 0,
             legend_scroll: [0; 3],
@@ -107,10 +155,53 @@ impl App {
         let known: HashSet<&str> = snap.hosts.iter().map(|h| h.instance.as_str()).collect();
         self.selected_hosts
             .retain(|inst| known.contains(inst.as_str()));
+        let cursor_host = self.cursor_instance();
         self.snapshot = Some(snap);
+        self.sort_hosts(cursor_host);
         self.last_refresh = Some(Local::now());
         self.error = None;
         self.clamp_scroll();
+    }
+
+    fn cursor_instance(&self) -> Option<String> {
+        let snap = self.snapshot.as_ref()?;
+        snap.hosts.get(self.hosts_cursor).map(|h| h.instance.clone())
+    }
+
+    /// Re-sorts the hosts table, keeping the cursor on `cursor_host`.
+    fn sort_hosts(&mut self, cursor_host: Option<String>) {
+        let Some(snap) = self.snapshot.as_mut() else {
+            return;
+        };
+        let (key, desc) = (self.host_sort, self.host_sort_desc);
+        snap.hosts.sort_by(|a, b| key.compare(a, b, desc));
+        if let Some(idx) = cursor_host
+            .and_then(|inst| snap.hosts.iter().position(|h| h.instance == inst))
+        {
+            self.hosts_cursor = idx;
+        }
+    }
+
+    /// Header click: sort by `key`, or reverse if already sorted by it.
+    /// Metric columns start descending, hostname ascending.
+    fn set_host_sort(&mut self, key: HostSort, hosts_visible: usize) {
+        if self.host_sort == key {
+            self.host_sort_desc = !self.host_sort_desc;
+        } else {
+            self.host_sort = key;
+            self.host_sort_desc = key != HostSort::Hostname;
+        }
+        let cursor_host = self.cursor_instance();
+        self.sort_hosts(cursor_host);
+        self.reveal_hosts_cursor(hosts_visible);
+    }
+
+    /// Scrolls the hosts table so the cursor row is visible. A zero count
+    /// means the table wasn't drawn (detail page), so leave the scroll alone.
+    pub fn reveal_hosts_cursor(&mut self, hosts_visible: usize) {
+        if hosts_visible > 0 {
+            self.move_hosts_cursor(0, hosts_visible);
+        }
     }
 
     fn ensure_user_color(&mut self, user: &str) {
@@ -333,6 +424,11 @@ impl App {
         match visible.pane_at(col, row) {
             Some(Pane::Hosts) => {
                 self.focus = Focus::Hosts;
+                let pos = Position::new(col, row);
+                if let Some(&(_, key)) = visible.host_header.iter().find(|(r, _)| r.contains(pos)) {
+                    self.set_host_sort(key, visible.hosts);
+                    return;
+                }
                 // Rows below the top border and the column header.
                 let first = visible.hosts_area.y + 2;
                 let n = self.snapshot.as_ref().map(|s| s.hosts.len()).unwrap_or(0);
@@ -431,6 +527,8 @@ pub struct VisibleRows {
     pub hosts: usize,
     pub gpus: usize,
     pub hosts_area: Rect,
+    /// Clickable header cell of each hosts table column.
+    pub host_header: Vec<(Rect, HostSort)>,
     pub gpu_area: Rect,
     /// Area and visible row count of each user-chart legend.
     pub legends: [(Rect, usize); 3],
@@ -491,7 +589,7 @@ pub fn draw(frame: &mut Frame, app: &App) -> VisibleRows {
         ])
         .split(cols[0]);
 
-    let hosts_visible = draw_hosts(frame, left[0], app);
+    let (hosts_visible, host_header) = draw_hosts(frame, left[0], app);
     let (gpus_visible, hovered) = draw_gpu_section(frame, left[1], app);
     let legends = draw_user_charts(frame, cols[1], app);
     draw_status(frame, chunks[2], app);
@@ -503,6 +601,7 @@ pub fn draw(frame: &mut Frame, app: &App) -> VisibleRows {
         hosts: hosts_visible,
         gpus: gpus_visible,
         hosts_area: left[0],
+        host_header,
         gpu_area: left[1],
         legends,
     }
@@ -550,7 +649,20 @@ fn host_col_widths(area_width: u16) -> (usize, usize) {
     (each, each)
 }
 
-fn draw_hosts(frame: &mut Frame, area: Rect, app: &App) -> usize {
+/// Hosts table columns after the selection mark: sort key, header label,
+/// width, and whether the column is right-aligned.
+fn host_columns(cpu_w: usize, mem_w: usize) -> [(HostSort, &'static str, usize, bool); 5] {
+    [
+        (HostSort::Hostname, "Hostname", HOST_NAME_W, false),
+        (HostSort::Cpu, "CPU", cpu_w, false),
+        (HostSort::Mem, "Mem", mem_w, false),
+        (HostSort::Load, "Load 1m", HOST_LOAD_W, true),
+        (HostSort::Uptime, "Uptime", HOST_UPTIME_W, true),
+    ]
+}
+
+/// Draws the hosts table; returns the visible row count and the header cells.
+fn draw_hosts(frame: &mut Frame, area: Rect, app: &App) -> (usize, Vec<(Rect, HostSort)>) {
     let focused = app.focus == Focus::Hosts;
     let border = if focused {
         Style::default().fg(Color::Cyan)
@@ -571,7 +683,7 @@ fn draw_hosts(frame: &mut Frame, area: Rect, app: &App) -> usize {
     frame.render_widget(block, area);
 
     if inner.height == 0 {
-        return 0;
+        return (0, Vec::new());
     }
 
     let row_budget = inner.height.saturating_sub(1) as usize;
@@ -584,33 +696,34 @@ fn draw_hosts(frame: &mut Frame, area: Rect, app: &App) -> usize {
 
     let (cpu_w, mem_w) = host_col_widths(content.width);
 
-    let mut lines: Vec<Line> = Vec::new();
-    lines.push(Line::from(vec![
-        Span::styled(
-            format!("{:width$}", "", width = HOST_MARK_W + 1),
-            Style::default().add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!("{:<width$}", "Hostname", width = HOST_NAME_W),
-            Style::default().add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!(" {:<width$}", "CPU", width = cpu_w),
-            Style::default().add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!(" {:<width$}", "Mem", width = mem_w),
-            Style::default().add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!(" {:>width$}", "Load 1m", width = HOST_LOAD_W),
-            Style::default().add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!(" {:>width$}", "Uptime", width = HOST_UPTIME_W),
-            Style::default().add_modifier(Modifier::BOLD),
-        ),
-    ]));
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let mut header = vec![Span::styled(" ".repeat(HOST_MARK_W + 1), bold)];
+    let mut header_cells = Vec::new();
+    let mut x = content.x + (HOST_MARK_W + 1) as u16;
+    for (i, (key, label, width, right)) in host_columns(cpu_w, mem_w).into_iter().enumerate() {
+        if i > 0 {
+            header.push(Span::raw(" "));
+            x += 1;
+        }
+        // The arrow goes on the padded side so it fits within the column.
+        let text = match (app.host_sort == key, app.host_sort_desc, right) {
+            (false, ..) => label.to_string(),
+            (true, desc, true) => format!("{}{label}", if desc { "▼" } else { "▲" }),
+            (true, desc, false) => format!("{label}{}", if desc { "▼" } else { "▲" }),
+        };
+        let text = if right {
+            format!("{text:>width$}")
+        } else {
+            format!("{text:<width$}")
+        };
+        let style = if app.host_sort == key { bold.fg(Color::Cyan) } else { bold };
+        header.push(Span::styled(text, style));
+        let cell = Rect::new(x, content.y, width as u16, 1).intersection(content);
+        header_cells.push((cell, key));
+        x += width as u16;
+    }
+
+    let mut lines: Vec<Line> = vec![Line::from(header)];
 
     if hosts.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -633,7 +746,7 @@ fn draw_hosts(frame: &mut Frame, area: Rect, app: &App) -> usize {
         let track = Rect { y: track.y + 1, height: row_budget as u16, ..track };
         draw_vscroll(frame, track, hosts.len(), row_budget, app.hosts_scroll);
     }
-    row_budget
+    (row_budget, header_cells)
 }
 
 fn host_line(
