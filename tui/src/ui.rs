@@ -10,7 +10,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::symbols;
 use ratatui::widgets::{
-    Axis, Block, Borders, Chart, Clear, Dataset, GraphType, Paragraph, Scrollbar,
+    Axis, Block, BorderType, Borders, Chart, Clear, Dataset, GraphType, Paragraph, Scrollbar,
     ScrollbarOrientation, ScrollbarState,
 };
 use ratatui::Frame;
@@ -40,6 +40,29 @@ const BAR_FILL: char = '█';
 /// Left-aligned partial blocks indexed by eighths filled (0 unused).
 const BAR_EIGHTHS: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
 const PROGRESS_WIDTH: usize = 10;
+const PANEL_BORDER_COLOR: Color = Color::Gray;
+const FOCUS_COLOR: Color = Color::Cyan;
+const TITLE_NAME_STYLE: Style = Style::new().fg(FOCUS_COLOR).add_modifier(Modifier::BOLD);
+
+/// Bordered panel. The focused one gets a thick cyan border so it stands
+/// out from the rest.
+fn panel(title: Line<'static>, focused: bool) -> Block<'static> {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(title);
+    if focused {
+        block
+            .border_type(BorderType::Thick)
+            .border_style(Style::new().fg(FOCUS_COLOR))
+    } else {
+        block.border_style(Style::new().fg(PANEL_BORDER_COLOR))
+    }
+}
+
+/// Panel title text in the standard style.
+fn panel_title(text: String) -> Line<'static> {
+    Line::from(Span::styled(text, TITLE_NAME_STYLE))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
@@ -664,21 +687,13 @@ fn host_columns(cpu_w: usize, mem_w: usize) -> [(HostSort, &'static str, usize, 
 /// Draws the hosts table; returns the visible row count and the header cells.
 fn draw_hosts(frame: &mut Frame, area: Rect, app: &App) -> (usize, Vec<(Rect, HostSort)>) {
     let focused = app.focus == Focus::Hosts;
-    let border = if focused {
-        Style::default().fg(Color::Cyan)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
     let title = if app.selected_hosts.is_empty() {
         " HOSTS ".to_string()
     } else {
         format!(" HOSTS ({}/{}) ", app.selected_hosts.len(),
             app.snapshot.as_ref().map(|s| s.hosts.len()).unwrap_or(0))
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(border)
-        .title(title);
+    let block = panel(panel_title(title), focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -884,15 +899,7 @@ fn draw_gpu_section<'a>(
     app: &'a App,
 ) -> (usize, Option<&'a Segment>) {
     let focused = app.focus == Focus::Gpu;
-    let border = if focused {
-        Style::default().fg(Color::Cyan)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(border)
-        .title(" GPU ");
+    let block = panel(panel_title(" GPU ".into()), focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -1288,10 +1295,7 @@ fn draw_series_panel(
         ChartKind::Cpu => (" CPU ", SeriesFmt::CpuPercent),
         ChartKind::Memory => (" Memory ", SeriesFmt::Bytes),
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::DarkGray))
-        .title(title);
+    let block = panel(panel_title(title.into()), false);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -1455,8 +1459,6 @@ fn draw_series_legend(
 const NET_RX_COLOR: Color = Color::Green;
 const NET_TX_COLOR: Color = Color::Cyan;
 const LOAD_REF_COLOR: Color = Color::DarkGray;
-/// Chart titles set their own fg so they stand out from the dim border.
-const TITLE_NAME_STYLE: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
 
 /// Full-screen history of one host: CPU, load, memory, swap and network.
 fn draw_host_page(frame: &mut Frame, app: &App, instance: &str) {
@@ -1627,10 +1629,7 @@ fn draw_metric_chart(
     y_max: f64,
     y_label: impl Fn(f64) -> String,
 ) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::DarkGray))
-        .title(title);
+    let block = panel(title, false);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
