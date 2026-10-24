@@ -934,8 +934,6 @@ fn draw_gpu_chart<'a>(
     app: &'a App,
 ) -> (usize, Option<&'a Segment>) {
     let gpus = app.filtered_gpus();
-    let max_total = app.filtered_max_gpu_total().max(1.0);
-    let axis_max = format::nice_bytes_ceil(max_total).max(1.0);
 
     if gpus.is_empty() {
         frame.render_widget(
@@ -954,6 +952,7 @@ fn draw_gpu_chart<'a>(
     let bar_w = (area.width as usize)
         .saturating_sub(label_w + free_w + gap * 2)
         .max(4);
+    let (axis_max, _) = gpu_axis(app.filtered_max_gpu_total(), bar_w);
 
     let row_budget = area.height as usize;
     let end = (app.gpu_scroll + row_budget).min(gpus.len());
@@ -1130,22 +1129,20 @@ fn draw_x_axis(frame: &mut Frame, area: Rect, app: &App, chart_area: Rect) {
         frame.render_widget(Paragraph::new(""), area);
         return;
     }
-    let axis_max = format::nice_bytes_ceil(max_total).max(1.0);
-
     let gpus = app.filtered_gpus();
     let label_w = gpu_label_width(&gpus);
     let free_w = 12usize;
     let bar_w = (chart_area.width as usize)
         .saturating_sub(label_w + free_w + 2)
         .max(4);
+    let (axis_max, step) = gpu_axis(max_total, bar_w);
 
-    let ticks = 5usize;
+    let ticks = (axis_max / step).round() as usize;
     let mut axis = " ".repeat(label_w + 1);
     let mut positions: Vec<(usize, String)> = Vec::new();
-    for i in 0..ticks {
-        let frac = i as f64 / (ticks - 1) as f64;
-        let bytes = axis_max * frac;
-        let label = format::bytes_axis(bytes);
+    for i in 0..=ticks {
+        let frac = i as f64 / ticks as f64;
+        let label = format::bytes_axis(step * i as f64);
         let col = ((frac * (bar_w.saturating_sub(1)) as f64).round() as usize).min(bar_w);
         positions.push((col, label));
     }
@@ -1165,6 +1162,23 @@ fn draw_x_axis(frame: &mut Frame, area: Rect, app: &App, chart_area: Rect) {
         Paragraph::new(Span::styled(axis, Style::default().fg(Color::DarkGray))),
         area,
     );
+}
+
+/// GPU axis bound and tick step for `max_total` bytes: 12 GiB ticks, or
+/// 24 GiB (doubling further if still needed) when labels would crowd `bar_w`.
+/// The bound is a whole number of steps so ticks line up with bar cells.
+fn gpu_axis(max_total: f64, bar_w: usize) -> (f64, f64) {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let mut step = 12.0 * GIB;
+    loop {
+        let n = (max_total / step).ceil().max(1.0);
+        // Widest label plus one space of separation.
+        let label_w = format::bytes_axis(n * step).len() + 1;
+        if n <= 1.0 || bar_w as f64 / n >= label_w as f64 {
+            return (n * step, step);
+        }
+        step *= 2.0;
+    }
 }
 
 fn legend_height(app: &App, width: u16) -> u16 {
