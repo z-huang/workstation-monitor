@@ -4,14 +4,23 @@ PREFIX   ?= /usr/local
 BINDIR   := $(PREFIX)/bin
 UNITDIR  := /etc/systemd/system
 SERVICE  := workstation-monitor.service
+TUI      := fleet-tui
 
-.PHONY: build run test vet fmt docker-build clean install uninstall install-service uninstall-service
+.PHONY: build run tui run-tui test vet fmt docker-build clean install uninstall install-service uninstall-service
 
 build:
 	go build -o bin/$(BINARY) ./cmd/workstation-monitor
 
 run: build
 	./bin/$(BINARY)
+
+# FLEET_* env vars set at build time are baked into the binary (see README).
+tui:
+	cargo build --release --manifest-path tui/Cargo.toml
+	install -Dm755 tui/target/release/$(TUI) bin/$(TUI)
+
+run-tui: tui
+	./bin/$(TUI)
 
 test:
 	go test ./...

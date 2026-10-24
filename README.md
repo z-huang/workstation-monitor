@@ -124,6 +124,8 @@ FLEET_REFRESH_SECS=5 \
 ./target/release/fleet-tui
 ```
 
+Or from the repo root: `make tui` builds it to `bin/fleet-tui` (the same `FLEET_*` env vars apply), and `make run-tui` builds and runs it.
+
 Selectors become PromQL matchers on every query, e.g. `up{job="workstation",machine_type="workstation"}`.
 
 | Build-time env | Default | Description |
