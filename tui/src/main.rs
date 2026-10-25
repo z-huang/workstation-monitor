@@ -1,4 +1,4 @@
-//! fleet-tui: Hosts overview + GPU memory stacked bars via Prometheus.
+//! wsmon: Hosts overview + GPU memory stacked bars via Prometheus.
 
 mod format;
 mod model;

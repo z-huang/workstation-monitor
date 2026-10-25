@@ -105,7 +105,7 @@ scrape_configs:
 
 ## Fleet TUI
 
-[`tui/`](tui/) is a Rust terminal UI (`fleet-tui`) that queries Prometheus and shows:
+[`tui/`](tui/) is a Rust terminal UI (`wsmon`) that queries Prometheus and shows:
 
 - **Left:** Hosts table (CPU / Mem progress bars, Load 1m, uptime) + GPU stacked memory bars
 - **Right:** last-1h per-user charts — GPU memory, CPU %, system Memory (top 6 users; Name / Last legend)
@@ -121,10 +121,10 @@ FLEET_JOB=workstation \
 FLEET_SELECTORS=machine_type=workstation,site=lab \
 FLEET_REFRESH_SECS=5 \
   cargo build --release
-./target/release/fleet-tui
+./target/release/wsmon
 ```
 
-Or from the repo root: `make tui` builds it to `bin/fleet-tui` (the same `FLEET_*` env vars apply), and `make run-tui` builds and runs it.
+Or from the repo root: `make tui` builds it to `bin/wsmon` (the same `FLEET_*` env vars apply), and `make run-tui` builds and runs it.
 
 Selectors become PromQL matchers on every query, e.g. `up{job="workstation",machine_type="workstation"}`.
 

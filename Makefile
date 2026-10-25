@@ -4,7 +4,7 @@ PREFIX   ?= /usr/local
 BINDIR   := $(PREFIX)/bin
 UNITDIR  := /etc/systemd/system
 SERVICE  := workstation-monitor.service
-TUI      := fleet-tui
+TUI      := wsmon
 
 .PHONY: build run tui run-tui test vet fmt docker-build clean install uninstall install-service uninstall-service
 

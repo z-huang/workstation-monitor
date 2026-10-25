@@ -1,4 +1,4 @@
-# fleet-tui
+# wsmon
 
 Terminal UI for workstation fleet metrics via Prometheus.
 
