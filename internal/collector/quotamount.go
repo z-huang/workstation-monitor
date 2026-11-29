@@ -13,6 +13,13 @@ import (
 // device (major:minor) is reported once. This skips bind mounts such as
 // systemd PrivateTmp's /tmp overlay, which inherit the parent FS's options in
 // /proc/mounts but are not valid quotactl targets.
+//
+// When a device has several whole-filesystem mounts (e.g. /data1 plus the
+// autofs bind of the same disk at /nfs/<host>/data1), mounts whose parent is
+// an autofs mount point are passed over in favour of the real one. autofs
+// mounts on demand, possibly before /data1, so neither mountinfo order nor
+// mount ID reliably identifies the original. Among equally ranked mounts the
+// lowest mount ID wins.
 func quotaFSMounts(fstype string, hasUserQuota func(superOpts map[string]string) bool) ([]*procfs.MountInfo, error) {
 	fs, err := procfs.NewDefaultFS()
 	if err != nil {
@@ -30,7 +37,21 @@ func quotaFSMounts(fstype string, hasUserQuota func(superOpts map[string]string)
 }
 
 func filterQuotaMountpoints(mounts []*procfs.MountInfo, fstype string, hasUserQuota func(map[string]string) bool) []*procfs.MountInfo {
-	seen := make(map[string]bool)
+	fstypeByID := make(map[int]string, len(mounts))
+	for _, m := range mounts {
+		fstypeByID[m.MountID] = m.FSType
+	}
+	underAutofs := func(m *procfs.MountInfo) bool {
+		return fstypeByID[m.ParentID] == "autofs"
+	}
+	better := func(a, b *procfs.MountInfo) bool {
+		if aa, ba := underAutofs(a), underAutofs(b); aa != ba {
+			return !aa
+		}
+		return a.MountID < b.MountID
+	}
+
+	index := make(map[string]int)
 	var out []*procfs.MountInfo
 	for _, m := range mounts {
 		if m.FSType != fstype || m.Root != "/" {
@@ -39,10 +60,13 @@ func filterQuotaMountpoints(mounts []*procfs.MountInfo, fstype string, hasUserQu
 		if !hasUserQuota(m.SuperOptions) {
 			continue
 		}
-		if seen[m.MajorMinorVer] {
+		if i, ok := index[m.MajorMinorVer]; ok {
+			if better(m, out[i]) {
+				out[i] = m
+			}
 			continue
 		}
-		seen[m.MajorMinorVer] = true
+		index[m.MajorMinorVer] = len(out)
 		out = append(out, m)
 	}
 	return out

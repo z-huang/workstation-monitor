@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/prometheus/procfs"
@@ -20,6 +21,46 @@ func TestXFSUserQuotaSuperOpts(t *testing.T) {
 	for _, tc := range cases {
 		if got := xfsUserQuotaSuperOpts(tc.opts); got != tc.want {
 			t.Errorf("xfsUserQuotaSuperOpts(%v)=%v, want %v", tc.opts, got, tc.want)
+		}
+	}
+}
+
+func TestFilterQuotaMountpointsSkipsAutofsCopies(t *testing.T) {
+	always := func(map[string]string) bool { return true }
+	cases := []struct {
+		name   string
+		mounts []*procfs.MountInfo
+	}{
+		{
+			// leibniz: autofs bound the local disk before /data1 was
+			// mounted, so the autofs copy has the lower mount ID.
+			name: "autofs copy has lower ID",
+			mounts: []*procfs.MountInfo{
+				{MountID: 48, ParentID: 1, MountPoint: "/", FSType: "ext4", Root: "/", MajorMinorVer: "252:0"},
+				{MountID: 538, ParentID: 48, MountPoint: "/nfs/leibniz", FSType: "autofs", Root: "/", MajorMinorVer: "0:63"},
+				{MountID: 415, ParentID: 538, MountPoint: "/nfs/leibniz/data1", FSType: "ext4", Root: "/", MajorMinorVer: "8:0"},
+				{MountID: 684, ParentID: 48, MountPoint: "/data1", FSType: "ext4", Root: "/", MajorMinorVer: "8:0"},
+			},
+		},
+		{
+			// turing: autofs copy is listed first but has the higher ID.
+			name: "autofs copy listed first",
+			mounts: []*procfs.MountInfo{
+				{MountID: 48, ParentID: 1, MountPoint: "/", FSType: "ext4", Root: "/", MajorMinorVer: "252:0"},
+				{MountID: 471, ParentID: 48, MountPoint: "/nfs/turing", FSType: "autofs", Root: "/", MajorMinorVer: "0:62"},
+				{MountID: 1245, ParentID: 471, MountPoint: "/nfs/turing/data1", FSType: "ext4", Root: "/", MajorMinorVer: "8:0"},
+				{MountID: 170, ParentID: 48, MountPoint: "/data1", FSType: "ext4", Root: "/", MajorMinorVer: "8:0"},
+			},
+		},
+	}
+	for _, tc := range cases {
+		var got []string
+		for _, m := range filterQuotaMountpoints(tc.mounts, "ext4", always) {
+			got = append(got, m.MountPoint)
+		}
+		want := []string{"/", "/data1"}
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("%s: got %v, want %v", tc.name, got, want)
 		}
 	}
 }
