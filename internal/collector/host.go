@@ -13,10 +13,20 @@ import (
 	"github.com/shirou/gopsutil/v3/host"
 )
 
+// rebootRequiredPath is created by Debian/Ubuntu package hooks (kernel,
+// libc, microcode, ...) when an upgrade needs a reboot to take effect, and
+// removed at boot.
+const rebootRequiredPath = "/var/run/reboot-required"
+
 var (
 	hostUptimeDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, "host", "uptime_seconds"),
 		"Time since the host booted, in seconds.",
+		nil, nil,
+	)
+	hostRebootRequiredDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, "host", "reboot_required"),
+		"Whether "+rebootRequiredPath+" exists (1) or not (0).",
 		nil, nil,
 	)
 	hostInfoDesc = prometheus.NewDesc(
@@ -39,6 +49,7 @@ func collectHost(ch chan<- prometheus.Metric) error {
 	}
 
 	ch <- prometheus.MustNewConstMetric(hostUptimeDesc, prometheus.GaugeValue, float64(info.Uptime))
+	ch <- prometheus.MustNewConstMetric(hostRebootRequiredDesc, prometheus.GaugeValue, rebootRequired())
 	ch <- prometheus.MustNewConstMetric(
 		hostInfoDesc, prometheus.GaugeValue, 1,
 		info.Hostname, info.OS, info.Platform, info.PlatformVersion, osPrettyName(),
@@ -46,6 +57,14 @@ func collectHost(ch chan<- prometheus.Metric) error {
 	)
 
 	return nil
+}
+
+// rebootRequired returns 1 if rebootRequiredPath exists, else 0.
+func rebootRequired() float64 {
+	if _, err := os.Stat(rebootRequiredPath); err == nil {
+		return 1
+	}
+	return 0
 }
 
 // osPrettyName returns PRETTY_NAME from /etc/os-release (e.g. "Ubuntu 24.04.4 LTS"),
