@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -53,17 +54,64 @@ var (
 	)
 )
 
+// smartExtraMetrics are the optional per-disk health gauges beyond the core
+// set above. Each is exported only for devices that report it, keyed in
+// smartDevice.extra by the metric's name after "smart_".
+var smartExtraMetrics = []struct {
+	name string
+	help string
+}{
+	{"rotation_rate_rpm", "Spindle speed in RPM; 0 means a solid-state device (ATA/SCSI only)."},
+	{"endurance_used_percent", "Share of the rated write endurance used, in percent; may exceed 100 (SSDs only)."},
+	{"spare_available_percent", "Remaining spare blocks, in percent (SSDs only)."},
+	{"spare_threshold_percent", "Spare level below which the device reports a failure, in percent (NVMe only)."},
+	{"reallocated_sectors", "Sectors remapped to spare area (ATA attribute 5 raw value)."},
+	{"pending_sectors", "Unstable sectors waiting to be remapped (ATA attribute 197 raw value)."},
+	{"offline_uncorrectable_sectors", "Sectors that could not be read in offline scans (ATA attribute 198 raw value)."},
+	{"reported_uncorrectable_errors", "Errors that ECC could not correct (ATA attribute 187 raw value)."},
+	{"udma_crc_errors", "Interface CRC errors, usually a cable or backplane fault (ATA attribute 199 raw value)."},
+	{"media_errors", "Unrecovered data integrity errors (NVMe)."},
+	{"critical_warning", "NVMe critical warning bitmask; 0 means no warning."},
+	{"unsafe_shutdowns", "Number of unsafe shutdowns (NVMe)."},
+	{"data_read_bytes", "Total bytes read by the host (NVMe)."},
+	{"data_written_bytes", "Total bytes written by the host (NVMe)."},
+}
+
+var smartExtraDescs = func() map[string]*prometheus.Desc {
+	m := make(map[string]*prometheus.Desc, len(smartExtraMetrics))
+	for _, e := range smartExtraMetrics {
+		m[e.name] = prometheus.NewDesc(
+			prometheus.BuildFQName(namespace, "smart", e.name),
+			e.help, []string{"device", "type"}, nil,
+		)
+	}
+	return m
+}()
+
+// smartATAAttributes maps the ATA attribute IDs we export to their metric.
+var smartATAAttributes = map[int]string{
+	5:   "reallocated_sectors",
+	187: "reported_uncorrectable_errors",
+	197: "pending_sectors",
+	198: "offline_uncorrectable_sectors",
+	199: "udma_crc_errors",
+}
+
+// nvmeDataUnitBytes is the size of one NVMe "data unit" (1000 × 512 bytes).
+const nvmeDataUnitBytes = 512000
+
 // smartDevice holds the SMART fields we export for one disk.
 type smartDevice struct {
-	device           string
-	devType          string
-	model            string
-	serial           string
-	capacityBytes    *float64
-	passed           *bool
-	temperature      *float64
-	powerOnHours     *float64
-	powerCycleCount  *float64
+	device          string
+	devType         string
+	model           string
+	serial          string
+	capacityBytes   *float64
+	passed          *bool
+	temperature     *float64
+	powerOnHours    *float64
+	powerCycleCount *float64
+	extra           map[string]float64
 }
 
 type smartSnapshot struct {
@@ -142,6 +190,11 @@ func emitSMARTDevice(ch chan<- prometheus.Metric, d smartDevice) {
 	}
 	if d.powerCycleCount != nil {
 		ch <- prometheus.MustNewConstMetric(smartPowerCycleCountDesc, prometheus.GaugeValue, *d.powerCycleCount, d.device, d.devType)
+	}
+	for _, e := range smartExtraMetrics {
+		if v, ok := d.extra[e.name]; ok {
+			ch <- prometheus.MustNewConstMetric(smartExtraDescs[e.name], prometheus.GaugeValue, v, d.device, d.devType)
+		}
 	}
 }
 
@@ -249,10 +302,10 @@ type smartctlInfo struct {
 		} `json:"messages"`
 		ExitStatus int `json:"exit_status"`
 	} `json:"smartctl"`
-	ModelName      string `json:"model_name"`
-	SCSIModelName  string `json:"scsi_model_name"`
-	SerialNumber   string `json:"serial_number"`
-	UserCapacity   *struct {
+	ModelName     string `json:"model_name"`
+	SCSIModelName string `json:"scsi_model_name"`
+	SerialNumber  string `json:"serial_number"`
+	UserCapacity  *struct {
 		Bytes *float64 `json:"bytes"`
 	} `json:"user_capacity"`
 	SmartStatus *struct {
@@ -265,6 +318,42 @@ type smartctlInfo struct {
 		Hours *float64 `json:"hours"`
 	} `json:"power_on_time"`
 	PowerCycleCount *float64 `json:"power_cycle_count"`
+	RotationRate    *float64 `json:"rotation_rate"`
+	EnduranceUsed   *struct {
+		CurrentPercent *float64 `json:"current_percent"`
+	} `json:"endurance_used"`
+	SpareAvailable *struct {
+		CurrentPercent   *float64 `json:"current_percent"`
+		ThresholdPercent *float64 `json:"threshold_percent"`
+	} `json:"spare_available"`
+	ATASmartAttributes *struct {
+		Table []struct {
+			ID  int `json:"id"`
+			Raw struct {
+				Value  float64 `json:"value"`
+				String string  `json:"string"`
+			} `json:"raw"`
+		} `json:"table"`
+	} `json:"ata_smart_attributes"`
+	NVMeHealth *struct {
+		CriticalWarning  *float64 `json:"critical_warning"`
+		MediaErrors      *float64 `json:"media_errors"`
+		UnsafeShutdowns  *float64 `json:"unsafe_shutdowns"`
+		DataUnitsRead    *float64 `json:"data_units_read"`
+		DataUnitsWritten *float64 `json:"data_units_written"`
+	} `json:"nvme_smart_health_information_log"`
+}
+
+// ataRawCount returns the count in an ATA attribute's raw field. Some vendors
+// pack extra data into the high bytes of the raw value (smartctl then prints
+// e.g. "235 (Average 267)"), so prefer the leading number of the string.
+func ataRawCount(value float64, str string) float64 {
+	if f := strings.Fields(str); len(f) > 0 {
+		if n, err := strconv.ParseFloat(f[0], 64); err == nil {
+			return n
+		}
+	}
+	return value
 }
 
 func (i smartctlInfo) permissionDenied() bool {
@@ -309,6 +398,42 @@ func (i smartctlInfo) toDevice(name, typ string) smartDevice {
 	}
 	if i.PowerCycleCount != nil {
 		d.powerCycleCount = i.PowerCycleCount
+	}
+
+	extra := map[string]float64{}
+	set := func(name string, v *float64) {
+		if v != nil {
+			extra[name] = *v
+		}
+	}
+	set("rotation_rate_rpm", i.RotationRate)
+	if i.EnduranceUsed != nil {
+		set("endurance_used_percent", i.EnduranceUsed.CurrentPercent)
+	}
+	if i.SpareAvailable != nil {
+		set("spare_available_percent", i.SpareAvailable.CurrentPercent)
+		set("spare_threshold_percent", i.SpareAvailable.ThresholdPercent)
+	}
+	if i.ATASmartAttributes != nil {
+		for _, a := range i.ATASmartAttributes.Table {
+			if name, ok := smartATAAttributes[a.ID]; ok {
+				extra[name] = ataRawCount(a.Raw.Value, a.Raw.String)
+			}
+		}
+	}
+	if n := i.NVMeHealth; n != nil {
+		set("critical_warning", n.CriticalWarning)
+		set("media_errors", n.MediaErrors)
+		set("unsafe_shutdowns", n.UnsafeShutdowns)
+		if n.DataUnitsRead != nil {
+			extra["data_read_bytes"] = *n.DataUnitsRead * nvmeDataUnitBytes
+		}
+		if n.DataUnitsWritten != nil {
+			extra["data_written_bytes"] = *n.DataUnitsWritten * nvmeDataUnitBytes
+		}
+	}
+	if len(extra) > 0 {
+		d.extra = extra
 	}
 	return d
 }

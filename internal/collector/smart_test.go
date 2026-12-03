@@ -131,3 +131,80 @@ func TestParseSmartctlInfoJSON(t *testing.T) {
 		t.Fatalf("cycles: %v", d.powerCycleCount)
 	}
 }
+
+func TestParseSmartctlExtraNVMe(t *testing.T) {
+	const raw = `{
+		"model_name": "NVMe SSD",
+		"spare_available": {"current_percent": 54, "threshold_percent": 10},
+		"endurance_used": {"current_percent": 7},
+		"nvme_smart_health_information_log": {
+			"critical_warning": 0, "media_errors": 7632, "unsafe_shutdowns": 93,
+			"data_units_read": 2, "data_units_written": 3
+		}
+	}`
+	var info smartctlInfo
+	if err := json.Unmarshal([]byte(raw), &info); err != nil {
+		t.Fatal(err)
+	}
+	d := info.toDevice("/dev/nvme0", "nvme")
+	want := map[string]float64{
+		"spare_available_percent": 54,
+		"spare_threshold_percent": 10,
+		"endurance_used_percent":  7,
+		"critical_warning":        0,
+		"media_errors":            7632,
+		"unsafe_shutdowns":        93,
+		"data_read_bytes":         2 * 512000,
+		"data_written_bytes":      3 * 512000,
+	}
+	if len(d.extra) != len(want) {
+		t.Fatalf("extra: got %v, want %v", d.extra, want)
+	}
+	for k, v := range want {
+		if got, ok := d.extra[k]; !ok || got != v {
+			t.Errorf("%s: got %v (present %v), want %v", k, got, ok, v)
+		}
+	}
+}
+
+func TestParseSmartctlExtraATA(t *testing.T) {
+	const raw = `{
+		"model_name": "HDD",
+		"rotation_rate": 7200,
+		"ata_smart_attributes": {"table": [
+			{"id": 5,   "raw": {"value": 8, "string": "8"}},
+			{"id": 9,   "raw": {"value": 1000, "string": "1000"}},
+			{"id": 197, "raw": {"value": 4294967298, "string": "2 (Min/Max 0/1)"}},
+			{"id": 198, "raw": {"value": 0, "string": "0"}},
+			{"id": 199, "raw": {"value": 11, "string": "11"}}
+		]}
+	}`
+	var info smartctlInfo
+	if err := json.Unmarshal([]byte(raw), &info); err != nil {
+		t.Fatal(err)
+	}
+	d := info.toDevice("/dev/sda", "sat")
+	want := map[string]float64{
+		"rotation_rate_rpm":             7200,
+		"reallocated_sectors":           8,
+		"pending_sectors":               2,
+		"offline_uncorrectable_sectors": 0,
+		"udma_crc_errors":               11,
+	}
+	if len(d.extra) != len(want) {
+		t.Fatalf("extra: got %v, want %v", d.extra, want)
+	}
+	for k, v := range want {
+		if got := d.extra[k]; got != v {
+			t.Errorf("%s: got %v, want %v", k, got, v)
+		}
+	}
+}
+
+func TestSmartExtraMetricsHaveDescs(t *testing.T) {
+	for _, name := range smartATAAttributes {
+		if smartExtraDescs[name] == nil {
+			t.Errorf("ATA attribute metric %q has no desc", name)
+		}
+	}
+}
