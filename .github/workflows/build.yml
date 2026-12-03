@@ -1,0 +1,73 @@
+# Every push to main that touches the exporter builds it and publishes a GitHub release
+# with the binary, marked latest. The mslab ansible role (roles/workstation_monitor)
+# downloads releases/latest from here.
+name: build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "tui/**"
+      - "docs/**"
+      - "**.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    # The same image as the Dockerfile. Its glibc (2.36, bookworm) is older than every
+    # machine that runs the binary, and go-nvml needs cgo, so the binary links glibc.
+    container: golang:1.27-bookworm
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Build
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          mkdir -p dist
+          go build -trimpath -ldflags="-s -w" -o dist/workstation-monitor-linux-amd64 ./cmd/workstation-monitor
+          cd dist
+          sha256sum workstation-monitor-linux-amd64 > workstation-monitor-linux-amd64.sha256
+          cat workstation-monitor-linux-amd64.sha256
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: workstation-monitor
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: workstation-monitor
+          path: dist
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="build-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
+          gh release create "$tag" dist/* \
+            --target "$GITHUB_SHA" \
+            --title "$tag" \
+            --notes "Built from ${GITHUB_SHA} by run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --latest
