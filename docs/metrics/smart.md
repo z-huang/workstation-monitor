@@ -17,7 +17,7 @@ missing for a disk means "not reported", not zero.
 
 | Metric | Type | Reported by | Description |
 | --- | --- | --- | --- |
-| `smart_rotation_rate_rpm{device,type}` | gauge | ATA/SCSI | Spindle speed in RPM; 0 means solid-state. |
+| `smart_rotation_rate_rpm{device,type}` | gauge | all | Spindle speed in RPM; 0 means solid-state (always 0 for NVMe). |
 | `smart_endurance_used_percent{device,type}` | gauge | SSD | Share of rated write endurance used (%); may exceed 100. |
 | `smart_spare_available_percent{device,type}` | gauge | SSD | Remaining spare blocks (%). |
 | `smart_spare_threshold_percent{device,type}` | gauge | NVMe | Spare level below which the device reports a failure (%). |

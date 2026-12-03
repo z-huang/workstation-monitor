@@ -61,7 +61,7 @@ var smartExtraMetrics = []struct {
 	name string
 	help string
 }{
-	{"rotation_rate_rpm", "Spindle speed in RPM; 0 means a solid-state device (ATA/SCSI only)."},
+	{"rotation_rate_rpm", "Spindle speed in RPM; 0 means a solid-state device (always 0 for NVMe)."},
 	{"endurance_used_percent", "Share of the rated write endurance used, in percent; may exceed 100 (SSDs only)."},
 	{"spare_available_percent", "Remaining spare blocks, in percent (SSDs only)."},
 	{"spare_threshold_percent", "Spare level below which the device reports a failure, in percent (NVMe only)."},
@@ -420,6 +420,10 @@ func (i smartctlInfo) toDevice(name, typ string) smartDevice {
 				extra[name] = ataRawCount(a.Raw.Value, a.Raw.String)
 			}
 		}
+	}
+	// smartctl reports no rotation_rate for NVMe, which is always solid-state.
+	if _, ok := extra["rotation_rate_rpm"]; !ok && typ == "nvme" {
+		extra["rotation_rate_rpm"] = 0
 	}
 	if n := i.NVMeHealth; n != nil {
 		set("critical_warning", n.CriticalWarning)

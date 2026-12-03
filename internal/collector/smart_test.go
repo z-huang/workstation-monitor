@@ -148,6 +148,7 @@ func TestParseSmartctlExtraNVMe(t *testing.T) {
 	}
 	d := info.toDevice("/dev/nvme0", "nvme")
 	want := map[string]float64{
+		"rotation_rate_rpm":       0,
 		"spare_available_percent": 54,
 		"spare_threshold_percent": 10,
 		"endurance_used_percent":  7,
