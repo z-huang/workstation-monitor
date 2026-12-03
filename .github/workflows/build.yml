@@ -28,6 +28,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # The checkout belongs to the runner's user, not the container's root, and git
+      # refuses such a repo; go build then cannot stamp the commit (vcs.revision).
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - name: Vet and test
         run: |
           go vet ./...
