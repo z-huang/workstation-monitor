@@ -33,6 +33,7 @@ Metrics are documented by category under [docs/metrics/](docs/metrics/):
 | Memory & swap | [memory.md](docs/metrics/memory.md) |
 | Disk | [disk.md](docs/metrics/disk.md) |
 | SMART | [smart.md](docs/metrics/smart.md) |
+| MegaRAID | [megaraid.md](docs/metrics/megaraid.md) |
 | Load | [load.md](docs/metrics/load.md) |
 | Network | [network.md](docs/metrics/network.md) |
 | Host | [host.md](docs/metrics/host.md) |
@@ -57,8 +58,9 @@ sudo make install-service
 This builds the binary, installs it to `/usr/local/bin/workstation-monitor`,
 installs the unit at `/etc/systemd/system/workstation-monitor.service`, then
 enables and starts it. The service runs as `root` because the GPU, SMART,
-per-user, and per-process collectors need to read other users' `/proc`
-entries, raw disk devices, and the NVIDIA driver state.
+MegaRAID, per-user, and per-process collectors need to read other users'
+`/proc` entries, raw disk devices, the RAID controller, and the NVIDIA driver
+state.
 
 ```sh
 sudo systemctl status workstation-monitor

@@ -1,0 +1,13 @@
+{
+	"Controllers": [
+		{
+			"Command Status": {
+				"CLI Version": "007.3404.0000.0000 April 18, 2025",
+				"Operating system": "Linux",
+				"Status Code": -1,
+				"Status": "Failure",
+				"Description": "Controller 0 not found"
+			}
+		}
+	]
+}

@@ -1,0 +1,96 @@
+{
+	"Controllers": [
+		{
+			"Command Status": {
+				"CLI Version": "007.3404.0000.0000 April 18, 2025",
+				"Operating system": "Linux",
+				"Controller": 0,
+				"Status": "Success",
+				"Description": "None"
+			},
+			"Response Data": {
+				"Product Name": "Asustek PIKE 3108-8i",
+				"Serial Number": "SV00000001",
+				"FW Package Build": "24.21.0-0025",
+				"Virtual Drives": 1,
+				"VD LIST": [
+					{
+						"DG/VD": "0/0",
+						"TYPE": "RAID5",
+						"State": "Optl",
+						"Access": "RW",
+						"Consist": "Yes",
+						"Cache": "RWTD",
+						"Cac": "-",
+						"sCC": "ON",
+						"Size": "16.372 TB",
+						"Name": ""
+					}
+				],
+				"Physical Drives": 4,
+				"PD LIST": [
+					{
+						"EID:Slt": "252:0",
+						"DID": 1,
+						"State": "Onln",
+						"DG": 0,
+						"Size": "5.457 TB",
+						"Intf": "SATA",
+						"Med": "HDD",
+						"SED": "N",
+						"PI": "N",
+						"SeSz": "512B",
+						"Model": "WDC WD60EZAZ-00ZGHB0",
+						"Sp": "U",
+						"Type": "-"
+					},
+					{
+						"EID:Slt": "252:1",
+						"DID": 0,
+						"State": "Onln",
+						"DG": 0,
+						"Size": "5.457 TB",
+						"Intf": "SATA",
+						"Med": "HDD",
+						"SED": "N",
+						"PI": "N",
+						"SeSz": "512B",
+						"Model": "WDC WD60EZAZ-00ZGHB0",
+						"Sp": "U",
+						"Type": "-"
+					},
+					{
+						"EID:Slt": "252:2",
+						"DID": 2,
+						"State": "Onln",
+						"DG": 0,
+						"Size": "5.457 TB",
+						"Intf": "SATA",
+						"Med": "HDD",
+						"SED": "N",
+						"PI": "N",
+						"SeSz": "512B",
+						"Model": "WDC WD60EZAZ-00ZGHB0",
+						"Sp": "U",
+						"Type": "-"
+					},
+					{
+						"EID:Slt": "252:3",
+						"DID": 3,
+						"State": "Onln",
+						"DG": 0,
+						"Size": "5.457 TB",
+						"Intf": "SATA",
+						"Med": "HDD",
+						"SED": "N",
+						"PI": "N",
+						"SeSz": "512B",
+						"Model": "WDC WD60EZAZ-00ZGHB0",
+						"Sp": "U",
+						"Type": "-"
+					}
+				]
+			}
+		}
+	]
+}

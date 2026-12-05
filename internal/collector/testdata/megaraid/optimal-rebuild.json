@@ -1,0 +1,39 @@
+{
+	"Controllers": [
+		{
+			"Command Status": {
+				"CLI Version": "007.3404.0000.0000 April 18, 2025",
+				"Operating system": "Linux",
+				"Controller": 0,
+				"Status": "Success",
+				"Description": "Show Drive Rebuild Status Succeeded."
+			},
+			"Response Data": [
+				{
+					"Drive-ID": "/c0/e252/s0",
+					"Progress%": "-",
+					"Status": "Not in progress",
+					"Estimated Time Left": "-"
+				},
+				{
+					"Drive-ID": "/c0/e252/s1",
+					"Progress%": "-",
+					"Status": "Not in progress",
+					"Estimated Time Left": "-"
+				},
+				{
+					"Drive-ID": "/c0/e252/s2",
+					"Progress%": "-",
+					"Status": "Not in progress",
+					"Estimated Time Left": "-"
+				},
+				{
+					"Drive-ID": "/c0/e252/s3",
+					"Progress%": "-",
+					"Status": "Not in progress",
+					"Estimated Time Left": "-"
+				}
+			]
+		}
+	]
+}

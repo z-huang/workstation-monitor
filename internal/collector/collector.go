@@ -1,5 +1,5 @@
 // Package collector implements a Prometheus collector that reports
-// system metrics (CPU, memory, disk, SMART, load, network, host,
+// system metrics (CPU, memory, disk, SMART, MegaRAID, load, network, host,
 // temperature) for the machine the exporter runs on.
 package collector
 
@@ -29,11 +29,12 @@ type Collector struct {
 }
 
 // New returns a Collector ready to be registered with a prometheus.Registry.
-// It starts the background PSS and SMART refreshers and the per-user load
-// sampler (see pssCache, smartCache, and userLoadCache).
+// It starts the background PSS, SMART and MegaRAID refreshers and the per-user load
+// sampler (see pssCache, smartCache, megaraidCache, and userLoadCache).
 func New(logger *slog.Logger) *Collector {
 	go runPSSRefresher(logger)
 	go runSMARTRefresher(logger)
+	go runMegaRAIDRefresher(logger)
 	go runUserLoadSampler(logger)
 	return &Collector{
 		logger: logger,
@@ -67,6 +68,7 @@ func (c *Collector) subCollectorGroups() [][]subCollector {
 		{{"memory", collectMemory}},
 		{{"disk", collectDisk}},
 		{{"smart", collectSMART}},
+		{{"megaraid", collectMegaRAID}},
 		{{"load", collectLoad}},
 		{{"userload", collectUserLoad}},
 		{{"network", collectNetwork}},

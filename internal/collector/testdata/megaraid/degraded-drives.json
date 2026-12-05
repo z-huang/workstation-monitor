@@ -1,0 +1,143 @@
+{
+	"Controllers": [
+		{
+			"Command Status": {
+				"CLI Version": "007.3404.0000.0000 April 18, 2025",
+				"Operating system": "Linux",
+				"Controller": 0,
+				"Status": "Success",
+				"Description": "Show Drive Information Succeeded."
+			},
+			"Response Data": {
+				"Drive /c0/e252/s0": [
+					{
+						"EID:Slt": "252:0",
+						"DID": 1,
+						"State": "Onln",
+						"DG": 0,
+						"Size": "5.457 TB",
+						"Intf": "SATA",
+						"Med": "HDD",
+						"SED": "N",
+						"PI": "N",
+						"SeSz": "512B",
+						"Model": "WDC WD60EZAZ-00ZGHB0",
+						"Sp": "U",
+						"Type": "-"
+					}
+				],
+				"Drive /c0/e252/s0 - Detailed Information": {
+					"Drive /c0/e252/s0 State": {
+						"Shield Counter": 0,
+						"Media Error Count": 0,
+						"Other Error Count": 0,
+						"Drive Temperature": " 23C (73.40 F)",
+						"Predictive Failure Count": 0,
+						"S.M.A.R.T alert flagged by drive": "No"
+					},
+					"Drive /c0/e252/s0 Device attributes": {
+						"SN": "     WD-TEST0000",
+						"Model Number": "WDC WD60EZAZ-00ZGHB0",
+						"Firmware Revision": "80.00A80"
+					}
+				},
+				"Drive /c0/e252/s1": [
+					{
+						"EID:Slt": "252:1",
+						"DID": 0,
+						"State": "Rbld",
+						"DG": 0,
+						"Size": "5.457 TB",
+						"Intf": "SATA",
+						"Med": "HDD",
+						"SED": "N",
+						"PI": "N",
+						"SeSz": "512B",
+						"Model": "WDC WD60EZAZ-00ZGHB0",
+						"Sp": "U",
+						"Type": "-"
+					}
+				],
+				"Drive /c0/e252/s1 - Detailed Information": {
+					"Drive /c0/e252/s1 State": {
+						"Shield Counter": 0,
+						"Media Error Count": 0,
+						"Other Error Count": 0,
+						"Drive Temperature": " 24C (75.20 F)",
+						"Predictive Failure Count": 0,
+						"S.M.A.R.T alert flagged by drive": "No"
+					},
+					"Drive /c0/e252/s1 Device attributes": {
+						"SN": "     WD-TEST0001",
+						"Model Number": "WDC WD60EZAZ-00ZGHB0",
+						"Firmware Revision": "80.00A80"
+					}
+				},
+				"Drive /c0/e252/s2": [
+					{
+						"EID:Slt": "252:2",
+						"DID": 2,
+						"State": "Onln",
+						"DG": 0,
+						"Size": "5.457 TB",
+						"Intf": "SATA",
+						"Med": "HDD",
+						"SED": "N",
+						"PI": "N",
+						"SeSz": "512B",
+						"Model": "WDC WD60EZAZ-00ZGHB0",
+						"Sp": "U",
+						"Type": "-"
+					}
+				],
+				"Drive /c0/e252/s2 - Detailed Information": {
+					"Drive /c0/e252/s2 State": {
+						"Shield Counter": 0,
+						"Media Error Count": 3,
+						"Other Error Count": 0,
+						"Drive Temperature": " 24C (75.20 F)",
+						"Predictive Failure Count": 1,
+						"S.M.A.R.T alert flagged by drive": "Yes"
+					},
+					"Drive /c0/e252/s2 Device attributes": {
+						"SN": "     WD-TEST0002",
+						"Model Number": "WDC WD60EZAZ-00ZGHB0",
+						"Firmware Revision": "80.00A80"
+					}
+				},
+				"Drive /c0/e252/s3": [
+					{
+						"EID:Slt": "252:3",
+						"DID": 3,
+						"State": "Onln",
+						"DG": 0,
+						"Size": "5.457 TB",
+						"Intf": "SATA",
+						"Med": "HDD",
+						"SED": "N",
+						"PI": "N",
+						"SeSz": "512B",
+						"Model": "WDC WD60EZAZ-00ZGHB0",
+						"Sp": "U",
+						"Type": "-"
+					}
+				],
+				"Drive /c0/e252/s3 - Detailed Information": {
+					"Drive /c0/e252/s3 State": {
+						"Shield Counter": 0,
+						"Media Error Count": 0,
+						"Other Error Count": 0,
+						"Drive Temperature": " 26C (78.80 F)",
+						"Predictive Failure Count": 0,
+						"S.M.A.R.T alert flagged by drive": "No"
+					},
+					"Drive /c0/e252/s3 Device attributes": {
+						"SN": "     WD-TEST0003",
+						"Model Number": "WDC WD60EZAZ-00ZGHB0",
+						"Firmware Revision": "80.00A80"
+					}
+				}
+			}
+		}
+	]
+}
