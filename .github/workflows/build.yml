@@ -1,6 +1,6 @@
 # Every push to main that touches the exporter builds it and publishes a GitHub release
-# with the binary, marked latest. The mslab ansible role (roles/workstation_monitor)
-# downloads releases/latest from here.
+# with one binary per architecture (linux-amd64, linux-arm64), marked latest. The mslab
+# ansible role (roles/workstation_monitor) downloads releases/latest from here.
 name: build
 
 on:
@@ -21,7 +21,16 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    # go-nvml needs cgo, so each architecture builds natively on its own runner instead of
+    # cross-compiling (arm64 is for spark, a DGX Spark).
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     # The same image as the Dockerfile. Its glibc (2.36, bookworm) is older than every
     # machine that runs the binary, and go-nvml needs cgo, so the binary links glibc.
     container: golang:1.27-bookworm
@@ -41,16 +50,18 @@ jobs:
       - name: Build
         env:
           CGO_ENABLED: "1"
+          BIN: workstation-monitor-linux-${{ matrix.arch }}
         run: |
+          test "$(go env GOARCH)" = "${{ matrix.arch }}"
           mkdir -p dist
-          go build -trimpath -ldflags="-s -w" -o dist/workstation-monitor-linux-amd64 ./cmd/workstation-monitor
+          go build -trimpath -ldflags="-s -w" -o "dist/$BIN" ./cmd/workstation-monitor
           cd dist
-          sha256sum workstation-monitor-linux-amd64 > workstation-monitor-linux-amd64.sha256
-          cat workstation-monitor-linux-amd64.sha256
+          sha256sum "$BIN" > "$BIN.sha256"
+          cat "$BIN.sha256"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: workstation-monitor
+          name: workstation-monitor-${{ matrix.arch }}
           path: dist/
           if-no-files-found: error
 
@@ -62,7 +73,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: workstation-monitor
+          pattern: workstation-monitor-*
+          merge-multiple: true
           path: dist
 
       - name: Publish the release
