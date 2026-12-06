@@ -9,8 +9,8 @@ import (
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/shirou/gopsutil/v3/cpu"
-	"github.com/shirou/gopsutil/v3/host"
+	"github.com/shirou/gopsutil/v4/cpu"
+	"github.com/shirou/gopsutil/v4/host"
 )
 
 // rebootRequiredPath is created by Debian/Ubuntu package hooks (kernel,
@@ -84,14 +84,34 @@ func osPrettyName() string {
 	return ""
 }
 
-// cpuModel returns the CPU model name from the first cpu.Info entry, or
-// empty if the info is unavailable.
+// cpuModel returns the CPU model name, or empty if the info is unavailable.
+// x86 reports one model name for every core. ARM chips may mix core types
+// (spark's GB10 has Cortex-A725 and Cortex-X925), so each distinct name is
+// listed in core order: "Cortex-A725 + Cortex-X925".
 func cpuModel() string {
 	infos, err := cpu.Info()
-	if err != nil || len(infos) == 0 {
+	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(infos[0].ModelName)
+	return cpuModelName(infos)
+}
+
+func cpuModelName(infos []cpu.InfoStat) string {
+	var names []string
+	seen := map[string]bool{}
+	for _, info := range infos {
+		name := strings.TrimSpace(info.ModelName)
+		if name == "Undefined" && info.Model != "" {
+			// gopsutil's ARM table lacks this part: keep the part number so it can be looked up.
+			name = strings.TrimSpace(info.VendorID + " " + info.Model)
+		}
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	return strings.Join(names, " + ")
 }
 
 // cudaVersion returns the maximum CUDA version supported by the installed

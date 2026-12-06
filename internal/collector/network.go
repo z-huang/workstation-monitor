@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"github.com/prometheus/client_golang/prometheus"
-	psnet "github.com/shirou/gopsutil/v3/net"
+	psnet "github.com/shirou/gopsutil/v4/net"
 )
 
 var (
