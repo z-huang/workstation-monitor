@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="470" viewBox="0 0 960 470" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#212529">
+  <title>What workstation-monitor does</title>
+  <defs>
+    <marker id="a-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#868e96"/></marker>
+    <marker id="a-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1c7ed6"/></marker>
+    <style>
+      .box   { fill: #ffffff; stroke: #adb5bd; stroke-width: 1.2; }
+      .exp   { fill: #f3f9ff; stroke: #1c7ed6; stroke-width: 1.6; }
+      .row   { fill: #ffffff; stroke: #d0ebff; stroke-width: 1; }
+      .hi    { fill: #e7f5ff; stroke: #74c0fc; stroke-width: 1.2; }
+      .b     { font-weight: 600; }
+      .sm    { font-size: 12px; fill: #495057; }
+      .head  { font-size: 12px; fill: #868e96; font-weight: 600; letter-spacing: 0.5px; }
+      .mono  { font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace; font-size: 12px; fill: #1c7ed6; }
+      .in    { stroke: #868e96; stroke-width: 1.3; fill: none; marker-end: url(#a-gray); }
+      .out   { stroke: #1c7ed6; stroke-width: 1.6; fill: none; marker-end: url(#a-blue); }
+      .q     { font-size: 13px; fill: #343a40; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="960" height="470" rx="8" fill="#ffffff"/>
+
+  <!-- one workstation, with more behind it -->
+  <rect x="26" y="36" width="630" height="404" rx="8" fill="#f8f9fa" stroke="#e9ecef"/>
+  <rect x="18" y="28" width="630" height="404" rx="8" fill="#f8f9fa" stroke="#dee2e6"/>
+  <rect x="10" y="20" width="630" height="404" rx="8" fill="#f1f3f5" stroke="#ced4da"/>
+  <text class="head" x="24" y="42">EACH WORKSTATION</text>
+
+  <!-- sources -->
+  <text class="head" x="34" y="104">DATA SOURCES</text>
+
+  <rect class="box" x="30" y="116" width="260" height="44" rx="5"/>
+  <text class="b" x="44" y="134">/proc, /sys</text>
+  <text class="sm" x="44" y="151">CPU, memory, I/O, network, processes</text>
+
+  <rect class="box" x="30" y="164" width="260" height="44" rx="5"/>
+  <text class="b" x="44" y="182">eBPF (fentry / fexit)</text>
+  <text class="sm" x="44" y="199">NFS traffic per process</text>
+
+  <rect class="box" x="30" y="212" width="260" height="44" rx="5"/>
+  <text class="b" x="44" y="230">NVML</text>
+  <text class="sm" x="44" y="247">GPUs and the processes on them</text>
+
+  <rect class="box" x="30" y="260" width="260" height="44" rx="5"/>
+  <text class="b" x="44" y="278">smartctl, storcli</text>
+  <text class="sm" x="44" y="295">disk health, MegaRAID arrays</text>
+
+  <rect class="box" x="30" y="308" width="260" height="44" rx="5"/>
+  <text class="b" x="44" y="326">quotactl</text>
+  <text class="sm" x="44" y="343">user disk quotas (ext4, XFS)</text>
+
+  <rect class="box" x="30" y="356" width="260" height="44" rx="5"/>
+  <text class="b" x="44" y="374">apt-get (dry run)</text>
+  <text class="sm" x="44" y="391">pending and security updates</text>
+
+  <line class="in" x1="290" y1="138" x2="338" y2="138"/>
+  <line class="in" x1="290" y1="186" x2="338" y2="186"/>
+  <line class="in" x1="290" y1="234" x2="338" y2="234"/>
+  <line class="in" x1="290" y1="282" x2="338" y2="282"/>
+  <line class="in" x1="290" y1="330" x2="338" y2="330"/>
+  <line class="in" x1="290" y1="378" x2="338" y2="378"/>
+
+  <!-- exporter -->
+  <rect class="exp" x="340" y="60" width="280" height="350" rx="8"/>
+  <text class="b" x="480" y="84" text-anchor="middle" font-size="15">workstation-monitor</text>
+  <text class="mono" x="480" y="102" text-anchor="middle">:9505/metrics</text>
+
+  <rect class="hi" x="352" y="116" width="256" height="44" rx="5"/>
+  <text class="b" x="364" y="134">Per user and per process</text>
+  <text class="sm" x="364" y="151">CPU, memory, GPU, disk I/O, NFS</text>
+
+  <rect class="row" x="352" y="164" width="256" height="44" rx="5"/>
+  <text class="b" x="364" y="182">Host</text>
+  <text class="sm" x="364" y="199">CPU, memory, load, temperature</text>
+
+  <rect class="row" x="352" y="212" width="256" height="44" rx="5"/>
+  <text class="b" x="364" y="230">GPU</text>
+  <text class="sm" x="364" y="247">utilization, memory, power, clocks</text>
+
+  <rect class="row" x="352" y="260" width="256" height="44" rx="5"/>
+  <text class="b" x="364" y="278">Storage</text>
+  <text class="sm" x="364" y="295">space, I/O, SMART, RAID, quota</text>
+
+  <rect class="row" x="352" y="308" width="256" height="44" rx="5"/>
+  <text class="b" x="364" y="326">Network and NFS</text>
+  <text class="sm" x="364" y="343">interfaces, NFS mounts and RPCs</text>
+
+  <rect class="row" x="352" y="356" width="256" height="44" rx="5"/>
+  <text class="b" x="364" y="374">Maintenance</text>
+  <text class="sm" x="364" y="391">updates, reboot required, uptime</text>
+
+  <!-- downstream -->
+  <line class="out" x1="620" y1="88" x2="688" y2="88"/>
+  <text class="sm" x="654" y="80" text-anchor="middle" fill="#1c7ed6">scrape</text>
+
+  <rect class="box" x="690" y="60" width="250" height="56" rx="6"/>
+  <text class="b" x="815" y="84" text-anchor="middle">Prometheus</text>
+  <text class="sm" x="815" y="103" text-anchor="middle">collects from every workstation</text>
+
+  <line class="out" x1="752" y1="116" x2="752" y2="148"/>
+  <line class="out" x1="878" y1="116" x2="878" y2="148"/>
+
+  <rect class="box" x="690" y="150" width="122" height="56" rx="6"/>
+  <text class="b" x="751" y="174" text-anchor="middle">Grafana</text>
+  <text class="sm" x="751" y="193" text-anchor="middle">dashboards, alerts</text>
+
+  <rect class="box" x="818" y="150" width="122" height="56" rx="6"/>
+  <text class="b" x="879" y="174" text-anchor="middle">wsmon</text>
+  <text class="sm" x="879" y="193" text-anchor="middle">fleet TUI (tui/)</text>
+
+  <!-- questions -->
+  <text class="head" x="690" y="252">QUESTIONS IT ANSWERS</text>
+  <text class="q" x="690" y="278">• Who is using the GPUs?</text>
+  <text class="q" x="690" y="302">• Who is loading the NAS?</text>
+  <text class="q" x="690" y="326">• Which process is eating memory?</text>
+  <text class="q" x="690" y="350">• Is a disk full or failing?</text>
+  <text class="q" x="690" y="374">• Who is over their quota?</text>
+  <text class="q" x="690" y="398">• Which hosts need a reboot?</text>
+</svg>

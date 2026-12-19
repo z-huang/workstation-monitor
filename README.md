@@ -1,7 +1,33 @@
 # workstation-monitor
 
-A Prometheus exporter that reports system metrics (CPU, memory, disk,
-load average, network, host info) for the machine it runs on.
+A Prometheus exporter for shared Linux workstations. Besides host metrics
+(CPU, memory, disk, network, temperature), it reports per-user and
+per-process usage of CPU, memory, GPU and NFS, plus disk health (SMART,
+MegaRAID), quotas and pending updates.
+
+![What workstation-monitor collects and where it goes](docs/overview.svg)
+
+## Requirements
+
+Linux only. It works best on **Debian and Ubuntu**. It runs on other
+distributions too, but two features rely on Debian tooling and are missing
+there:
+
+- `apt_upgrades_pending` and `apt_security_upgrades_pending` need `apt-get`;
+  without it these metrics are absent.
+- `host_reboot_required` reads `/var/run/reboot-required`, which only
+  Debian and Ubuntu create, so elsewhere it is always 0.
+
+Some collectors need extra software; without it they report nothing and the
+rest keep working:
+
+| Feature | Needs |
+| --- | --- |
+| GPU metrics | NVIDIA driver (NVML) |
+| SMART | `smartctl` (smartmontools) |
+| MegaRAID | `storcli` or `storcli64` |
+| Per-process NFS | A kernel with BTF (`/sys/kernel/btf/vmlinux`), 5.5 or newer |
+| Other users' processes, SMART, MegaRAID, quota, per-process NFS | Running as root (the systemd service does) |
 
 ## Run
 
@@ -25,29 +51,15 @@ Pass an explicit host to override (`0.0.0.0:9505`, `127.0.0.1:9505`, …).
 
 ## Metrics
 
-Metrics are documented by category under [docs/metrics/](docs/metrics/):
+See [docs/metrics/](docs/metrics/README.md) for every metric, grouped by area,
+with example queries and caveats. Some starting points:
 
-| Category | Page |
-| --- | --- |
-| CPU | [cpu.md](docs/metrics/cpu.md) |
-| Memory & swap | [memory.md](docs/metrics/memory.md) |
-| Disk | [disk.md](docs/metrics/disk.md) |
-| SMART | [smart.md](docs/metrics/smart.md) |
-| MegaRAID | [megaraid.md](docs/metrics/megaraid.md) |
-| Load | [load.md](docs/metrics/load.md) |
-| Network | [network.md](docs/metrics/network.md) |
-| Host | [host.md](docs/metrics/host.md) |
-| APT updates | [apt.md](docs/metrics/apt.md) |
-| Temperature | [temperature.md](docs/metrics/temperature.md) |
-| GPU | [gpu.md](docs/metrics/gpu.md) |
-| User | [user.md](docs/metrics/user.md) |
-| Process | [process.md](docs/metrics/process.md) |
-| NFS | [nfs.md](docs/metrics/nfs.md) |
-| Quota (ext4, XFS) | [quota.md](docs/metrics/quota.md) |
-| Scrape | [scrape.md](docs/metrics/scrape.md) |
-
-Standard Go runtime and process metrics (`go_*`, `process_*`) are also
-exposed.
+- Which user or process is using the CPU, memory or GPU:
+  [user.md](docs/metrics/user.md), [process.md](docs/metrics/process.md),
+  [gpu.md](docs/metrics/gpu.md)
+- Who is loading the NAS: [nfs.md](docs/metrics/nfs.md#per-process-nfs-ebpf)
+- Whether a disk is filling up or failing: [disk.md](docs/metrics/disk.md),
+  [smart.md](docs/metrics/smart.md), [megaraid.md](docs/metrics/megaraid.md)
 
 ## Install as a systemd service
 
