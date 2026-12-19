@@ -30,12 +30,14 @@ type Collector struct {
 
 // New returns a Collector ready to be registered with a prometheus.Registry.
 // It starts the background PSS, SMART and MegaRAID refreshers and the per-user load
-// sampler (see pssCache, smartCache, megaraidCache, and userLoadCache).
+// sampler (see pssCache, smartCache, megaraidCache, and userLoadCache), and
+// attaches the per-process NFS eBPF tracer when it can (see startNFSTracer).
 func New(logger *slog.Logger) *Collector {
 	go runPSSRefresher(logger)
 	go runSMARTRefresher(logger)
 	go runMegaRAIDRefresher(logger)
 	go runUserLoadSampler(logger)
+	startNFSTracer(logger)
 	return &Collector{
 		logger: logger,
 		scrapeDuration: prometheus.NewDesc(
@@ -83,6 +85,7 @@ func (c *Collector) subCollectorGroups() [][]subCollector {
 		},
 		{{"nfs", collectNFS}},
 		{{"mountstats", collectMountstats}},
+		{{"nfsprocess", collectNFSProcess}},
 	}
 }
 

@@ -6,7 +6,7 @@ UNITDIR  := /etc/systemd/system
 SERVICE  := workstation-monitor.service
 TUI      := wsmon
 
-.PHONY: build run tui run-tui test vet fmt docker-build clean install uninstall install-service uninstall-service
+.PHONY: bpf build run tui run-tui test vet fmt docker-build clean install uninstall install-service uninstall-service
 
 build:
 	go build -o bin/$(BINARY) ./cmd/workstation-monitor
@@ -21,6 +21,16 @@ tui:
 
 run-tui: tui
 	./bin/$(TUI)
+
+# Regenerate the committed eBPF object (internal/collector/nfsproc_bpfel.*) after
+# editing internal/collector/bpf/*.c. Runs clang in the CI build image, so the host
+# needs only docker.
+bpf:
+	docker run --rm -v $(CURDIR):/src -w /src -e HOST_UID=$$(id -u) -e HOST_GID=$$(id -g) golang:1.27-bookworm sh -ec '\
+		apt-get update -qq && apt-get install -y -qq clang llvm libbpf-dev >/dev/null; \
+		git config --global --add safe.directory /src; \
+		BPF2GO_CFLAGS="-O2 -g -Wall -Werror -I/usr/include/$$(uname -m)-linux-gnu" go generate ./internal/collector/; \
+		chown $$HOST_UID:$$HOST_GID internal/collector/nfsproc_bpfel.*'
 
 test:
 	go test ./...

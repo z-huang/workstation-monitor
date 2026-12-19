@@ -8,3 +8,4 @@
 | `process_threads{pid,process,uid,user}` | gauge | Number of threads in a single process. |
 | `process_io_read_bytes_total` / `process_io_write_bytes_total` `{pid,process,uid,user}` | counter | Cumulative storage I/O bytes per process. |
 | `process_io_read_ops_total` / `process_io_write_ops_total` `{pid,process,uid,user}` | counter | Cumulative read/write syscalls per process. |
+| `process_nfs_ops_total{pid,process,uid,user,op}` / `process_nfs_rpc_bytes_total` / `process_nfs_{read,write}_bytes_total` | counter | Per-process NFS RPCs and bytes from eBPF; see [nfs.md](nfs.md#per-process-nfs-ebpf). |
