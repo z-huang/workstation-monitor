@@ -61,6 +61,11 @@ with example queries and caveats. Some starting points:
 - Whether a disk is filling up or failing: [disk.md](docs/metrics/disk.md),
   [smart.md](docs/metrics/smart.md), [megaraid.md](docs/metrics/megaraid.md)
 
+A Grafana dashboard built on these metrics, with made-up hosts, users and
+values:
+
+![Grafana dashboard with per-user CPU, GPU memory, NFS RPCs and memory, and host and filesystem tables](docs/dashboard.png)
+
 ## Install as a systemd service
 
 ```sh
