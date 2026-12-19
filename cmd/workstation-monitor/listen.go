@@ -7,7 +7,7 @@ import (
 )
 
 // resolveListenAddress fills a missing host with a private IPv4 address.
-// For example, ":9505" becomes "172.16.131.22:9505". An explicit host
+// For example, ":9505" becomes "10.0.0.5:9505". An explicit host
 // (including 0.0.0.0 or 127.0.0.1) is left unchanged.
 func resolveListenAddress(addr string) (string, error) {
 	host, port, err := net.SplitHostPort(addr)

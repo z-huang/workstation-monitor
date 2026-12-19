@@ -9,7 +9,7 @@ func TestResolveListenAddressKeepsExplicitHost(t *testing.T) {
 	for _, addr := range []string{
 		"127.0.0.1:9505",
 		"0.0.0.0:9505",
-		"172.16.131.22:9505",
+		"10.0.0.5:9505",
 		"[::1]:9505",
 	} {
 		got, err := resolveListenAddress(addr)

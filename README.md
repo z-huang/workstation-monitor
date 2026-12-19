@@ -12,7 +12,7 @@ go run ./cmd/workstation-monitor
 ```
 
 When the listen host is omitted (default `:9505`), the process binds to a
-private IPv4 on the machine (e.g. `172.16.131.22:9505`), not all interfaces.
+private IPv4 on the machine (e.g. `10.0.0.5:9505`), not all interfaces.
 Pass an explicit host to override (`0.0.0.0:9505`, `127.0.0.1:9505`, …).
 
 ### Flags
@@ -118,7 +118,7 @@ All settings are fixed at **compile time** (there are no CLI flags or runtime en
 cd tui
 cargo build --release
 # or
-FLEET_PROMETHEUS_URL=http://192.168.204.14:9090 \
+FLEET_PROMETHEUS_URL=http://10.0.0.1:9090 \
 FLEET_JOB=workstation \
 FLEET_SELECTORS=machine_type=workstation,site=lab \
 FLEET_REFRESH_SECS=5 \
