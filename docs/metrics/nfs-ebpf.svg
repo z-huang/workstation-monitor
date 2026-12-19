@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="700" viewBox="0 0 960 700" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#212529">
+  <title>Per-process NFS accounting with eBPF</title>
+  <defs>
+    <marker id="a-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#495057"/></marker>
+    <marker id="a-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d9480f"/></marker>
+    <marker id="a-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1c7ed6"/></marker>
+    <style>
+      .box  { fill: #ffffff; stroke: #868e96; stroke-width: 1.2; }
+      .hook { fill: #fff4e6; stroke: #d9480f; stroke-width: 1.5; }
+      .map  { fill: #e7f5ff; stroke: #1c7ed6; stroke-width: 1.5; }
+      .mono { font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace; font-size: 12px; }
+      .b    { font-weight: 600; }
+      .sm   { font-size: 12px; fill: #495057; }
+      .band { font-size: 12px; fill: #868e96; font-weight: 600; letter-spacing: 0.5px; }
+      .path   { stroke: #495057; stroke-width: 1.5; fill: none; marker-end: url(#a-gray); }
+      .write  { stroke: #d9480f; stroke-width: 1.5; fill: none; stroke-dasharray: 5 4; marker-end: url(#a-orange); }
+      .read   { stroke: #1c7ed6; stroke-width: 1.5; fill: none; marker-end: url(#a-blue); }
+      .pill   { fill: #d9480f; }
+      .pilltx { fill: #ffffff; font-size: 11px; font-weight: 600; }
+      .lbl-o  { font-size: 11px; fill: #d9480f; }
+      .lbl-b  { font-size: 11px; fill: #1c7ed6; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="960" height="700" rx="8" fill="#ffffff"/>
+
+  <!-- ===== User space ===== -->
+  <rect x="10" y="10" width="940" height="110" rx="6" fill="#f8f9fa" stroke="#dee2e6"/>
+  <text class="band" x="22" y="28">USER SPACE</text>
+
+  <rect class="box" x="40" y="42" width="220" height="60" rx="5"/>
+  <text class="b" x="150" y="67" text-anchor="middle">Process (e.g. uid 1001)</text>
+  <text class="mono" x="150" y="88" text-anchor="middle">read() write() stat()</text>
+
+  <rect class="box" x="560" y="36" width="380" height="72" rx="5" stroke="#1c7ed6"/>
+  <text class="b" x="750" y="57" text-anchor="middle">workstation-monitor (Go exporter)</text>
+  <text class="sm" x="750" y="77" text-anchor="middle">start: offsets from BTF → set constants → load, attach</text>
+  <text class="sm" x="750" y="97" text-anchor="middle">scrape: read maps → /proc/&lt;pid&gt;/comm → /metrics</text>
+
+  <!-- ===== Kernel ===== -->
+  <rect x="10" y="135" width="940" height="355" rx="6" fill="#f1f3f5" stroke="#dee2e6"/>
+  <text class="band" x="22" y="153">KERNEL</text>
+
+  <!-- data path -->
+  <rect class="box" x="40" y="170" width="220" height="36" rx="5"/>
+  <text class="b" x="150" y="193" text-anchor="middle">VFS</text>
+
+  <rect class="hook" x="40" y="226" width="220" height="44" rx="5"/>
+  <text class="mono" x="140" y="244" text-anchor="middle">nfs_file_read()</text>
+  <text class="mono" x="140" y="261" text-anchor="middle">nfs_file_write()</text>
+  <rect class="pill" x="212" y="216" width="44" height="20" rx="10"/>
+  <text class="pilltx" x="234" y="230" text-anchor="middle">fexit</text>
+
+  <rect class="box" x="40" y="290" width="220" height="44" rx="5"/>
+  <text class="b" x="150" y="308" text-anchor="middle">page cache</text>
+  <text class="sm" x="150" y="325" text-anchor="middle">hit: return, no RPC</text>
+
+  <rect class="box" x="40" y="354" width="220" height="44" rx="5"/>
+  <text class="b" x="150" y="372" text-anchor="middle">NFS client</text>
+  <text class="sm" x="150" y="389" text-anchor="middle">cache miss, readahead, stat</text>
+
+  <rect class="box" x="300" y="272" width="180" height="44" rx="5"/>
+  <text class="b" x="390" y="290" text-anchor="middle">kworker / flush</text>
+  <text class="sm" x="390" y="307" text-anchor="middle">writeback, counted as uid 0</text>
+
+  <rect class="hook" x="300" y="354" width="180" height="44" rx="5"/>
+  <text class="mono" x="390" y="372" text-anchor="middle">rpc_run_task()</text>
+  <text class="sm" x="390" y="389" text-anchor="middle">sunrpc: start of every RPC</text>
+  <rect class="pill" x="426" y="340" width="52" height="20" rx="10"/>
+  <text class="pilltx" x="452" y="354" text-anchor="middle">fentry</text>
+
+  <line class="path" x1="150" y1="102" x2="150" y2="168"/>
+  <line class="path" x1="150" y1="206" x2="150" y2="224"/>
+  <line class="path" x1="150" y1="270" x2="150" y2="288"/>
+  <line class="path" x1="150" y1="334" x2="150" y2="352"/>
+  <line class="path" x1="260" y1="376" x2="298" y2="376"/>
+  <line class="path" x1="390" y1="316" x2="390" y2="342"/>
+
+  <!-- BTF -->
+  <rect class="box" x="600" y="150" width="150" height="48" rx="5"/>
+  <text class="mono" x="675" y="170" text-anchor="middle">/sys/kernel/btf/</text>
+  <text class="sm" x="675" y="188" text-anchor="middle">vmlinux, sunrpc, nfs</text>
+
+  <!-- BPF maps -->
+  <rect class="map" x="600" y="226" width="300" height="50" rx="5"/>
+  <text class="b" x="750" y="246" text-anchor="middle">io_stats (BPF hash map)</text>
+  <text class="mono" x="750" y="265" text-anchor="middle">(tgid, uid) → read/write bytes</text>
+
+  <rect class="map" x="600" y="352" width="300" height="50" rx="5"/>
+  <text class="b" x="750" y="372" text-anchor="middle">op_stats (BPF hash map)</text>
+  <text class="mono" x="750" y="391" text-anchor="middle">(tgid, uid, op) → count, bytes</text>
+
+  <!-- hooks write maps -->
+  <line class="write" x1="260" y1="250" x2="598" y2="250"/>
+  <text class="lbl-o" x="430" y="242" text-anchor="middle">return value = bytes of this read()/write()</text>
+  <line class="write" x1="480" y1="377" x2="598" y2="377"/>
+  <text class="lbl-o" x="540" y="369" text-anchor="middle">op, bytes</text>
+
+  <!-- exporter reads -->
+  <line class="read" x1="675" y1="150" x2="675" y2="110"/>
+  <text class="lbl-b" x="682" y="131">offset</text>
+  <line class="read" x1="820" y1="226" x2="820" y2="110"/>
+  <polyline class="read" points="900,377 925,377 925,110"/>
+  <text class="lbl-b" x="827" y="190">read</text>
+
+  <!-- legend -->
+  <line x1="520" y1="462" x2="550" y2="462" stroke="#495057" stroke-width="1.5"/>
+  <text class="sm" x="557" y="466">data path</text>
+  <line x1="625" y1="462" x2="655" y2="462" stroke="#d9480f" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text class="sm" x="662" y="466">BPF program writes</text>
+  <line x1="800" y1="462" x2="830" y2="462" stroke="#1c7ed6" stroke-width="1.5"/>
+  <text class="sm" x="837" y="466">exporter reads</text>
+
+  <!-- NAS -->
+  <line class="path" x1="390" y1="398" x2="390" y2="506"/>
+  <text class="sm" x="398" y="455">TCP</text>
+  <rect class="box" x="300" y="508" width="180" height="40" rx="5"/>
+  <text class="b" x="390" y="533" text-anchor="middle">NAS (NFS server)</text>
+
+  <!-- ===== fentry / fexit inset ===== -->
+  <rect x="10" y="568" width="940" height="122" rx="6" fill="#fff9f2" stroke="#ffd8a8"/>
+  <text class="b" x="24" y="590">How fentry / fexit attach</text>
+
+  <rect class="box" x="30" y="608" width="200" height="60" rx="5"/>
+  <text class="b" x="130" y="632" text-anchor="middle">call rpc_run_task()</text>
+  <text class="sm" x="130" y="652" text-anchor="middle">NOP at entry patched to a call</text>
+
+  <rect class="hook" x="270" y="608" width="200" height="60" rx="5"/>
+  <text class="b" x="370" y="632" text-anchor="middle">BPF trampoline</text>
+  <text class="sm" x="370" y="652" text-anchor="middle">saves args, calls the programs</text>
+
+  <rect class="hook" x="510" y="608" width="200" height="60" rx="5"/>
+  <text class="b" x="610" y="632" text-anchor="middle">fentry program</text>
+  <text class="sm" x="610" y="652" text-anchor="middle">reads args, updates map</text>
+
+  <rect class="box" x="750" y="608" width="190" height="60" rx="5"/>
+  <text class="b" x="845" y="632" text-anchor="middle">function body</text>
+  <text class="sm" x="845" y="652" text-anchor="middle">on return, fexit program runs</text>
+
+  <line class="path" x1="230" y1="638" x2="268" y2="638"/>
+  <line class="path" x1="470" y1="638" x2="508" y2="638"/>
+  <line class="path" x1="710" y1="638" x2="748" y2="638"/>
+</svg>
